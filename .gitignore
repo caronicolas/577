@@ -34,10 +34,11 @@ coverage.xml
 *.tfvars.json
 !*.tfvars.example
 .terraform/
-.terraform.lock.hcl
+# .terraform.lock.hcl est volontairement versionné (fige la version du provider)
 terraform.tfstate
 terraform.tfstate.*
 *.tfplan
+tfplan
 crash.log
 override.tf
 override.tf.json
