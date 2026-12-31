@@ -121,7 +121,10 @@ class ReunionCommission(Base):
     organe_id: Mapped[Optional[str]] = mapped_column(
         ForeignKey("organes.id"), nullable=True
     )
-    organe_libelle: Mapped[Optional[str]] = mapped_column(String(300))
+    organe_libelle: Mapped[Optional[str]] = mapped_column(String(500))
+    bluesky_posted_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     is_senat: Mapped[bool] = mapped_column(Boolean, default=False)
     legislature: Mapped[int] = mapped_column(Integer, default=17)
     updated_at: Mapped[datetime] = mapped_column(
@@ -190,7 +193,10 @@ class VoteDepute(Base):
     __tablename__ = "votes_deputes"
 
     scrutin_id: Mapped[str] = mapped_column(ForeignKey("scrutins.id"), primary_key=True)
-    depute_id: Mapped[str] = mapped_column(ForeignKey("deputes.id"), primary_key=True)
+    # index : la clé primaire commence par scrutin_id, inutilisable pour un député
+    depute_id: Mapped[str] = mapped_column(
+        ForeignKey("deputes.id"), primary_key=True, index=True
+    )
     position: Mapped[str] = mapped_column(
         String(20)
     )  # pour / contre / abstention / nonVotant
@@ -242,7 +248,9 @@ class Amendement(Base):
     sort: Mapped[Optional[str]] = mapped_column(String(50))
     expose_sommaire: Mapped[Optional[str]] = mapped_column(Text)
     url_an: Mapped[Optional[str]] = mapped_column(String(500))
-    depute_id: Mapped[Optional[str]] = mapped_column(ForeignKey("deputes.id"))
+    depute_id: Mapped[Optional[str]] = mapped_column(
+        ForeignKey("deputes.id"), index=True
+    )
     legislature: Mapped[int] = mapped_column(Integer, default=17)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
