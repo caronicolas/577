@@ -61,7 +61,8 @@
 
       <div class="method">
         <h3>Calendrier d'activité</h3>
-        <p>Le calendrier de style "contributions GitHub" couvre la 17e législature depuis juin 2024. L'intensité de couleur reflète le niveau d'activité : absent (rouge), présent sans vote (vert clair), a voté (vert), a voté et pris la parole ou déposé un amendement (vert foncé).</p>
+        <p>Le calendrier de style "contributions GitHub" couvre la 17e législature depuis juin 2024. L'intensité de couleur reflète le niveau d'activité : actif sans avoir voté (vert clair), a voté (vert), a voté et déposé un amendement (vert foncé), présent en commission (bleu).</p>
+        <p>Un jour est en rouge quand des scrutins publics ont eu lieu et que le député, alors en poste, n'a participé à aucun d'eux ni à une réunion de commission. Cela ne veut pas dire qu'il ne travaillait pas : il pouvait être en circonscription, en mission ou en séance sans voter. Les jours où il ne siégeait pas (avant son élection, après son départ, pendant qu'il était ministre) ne sont pas comptés, ni les motions de censure, pour lesquelles seuls les votes favorables sont recensés.</p>
       </div>
 
       <div class="method">

@@ -36,6 +36,12 @@
       .sort((a: any, b: any) => b.date.localeCompare(a.date))
   );
 
+  // Totaux sur toute la législature : les listes affichées sont limitées à 100 lignes
+  const nbVotes = $derived<Record<string, number>>(depute?.nb_votes ?? {});
+  const totalVotes = $derived(Object.values(nbVotes).reduce((s, n) => s + n, 0) || votes.length);
+  const totalAmendements = $derived(depute?.nb_amendements ?? amendements.length);
+  const nombre = new Intl.NumberFormat('fr-FR');
+
   const POSITION_LABEL: Record<string, string> = {
     pour: 'Pour',
     contre: 'Contre',
@@ -243,20 +249,20 @@
     </section>
 
     <section class="col">
-      <h2>Votes ({votes.length})</h2>
-      {#if votes.length > 0}
-        {@const nbPour = votes.filter((v) => v.position === 'pour').length}
-        {@const nbContre = votes.filter((v) => v.position === 'contre').length}
-        {@const nbAbst = votes.filter((v) => v.position === 'abstention').length}
+      <h2>Votes ({nombre.format(totalVotes)})</h2>
+      {#if depute.nb_votes && votes.length > 0}
         <div class="vote-stats">
-          <span class="stat stat--pour">{nbPour} pour</span>
-          <span class="stat stat--contre">{nbContre} contre</span>
-          <span class="stat stat--abst">{nbAbst} abst.</span>
+          <span class="stat stat--pour">{nombre.format(nbVotes.pour ?? 0)} pour</span>
+          <span class="stat stat--contre">{nombre.format(nbVotes.contre ?? 0)} contre</span>
+          <span class="stat stat--abst">{nombre.format(nbVotes.abstention ?? 0)} abst.</span>
         </div>
       {/if}
       {#if votes.length === 0}
         <p class="muted">Aucun vote enregistré.</p>
       {:else}
+        {#if totalVotes > votes.length}
+          <p class="list-note">Les {votes.length} plus récents :</p>
+        {/if}
         <ul class="list">
           {#each votes as v (v.id)}
             {@const pos = (v.position ?? '').toLowerCase()}
@@ -282,10 +288,13 @@
     </section>
 
     <section class="col">
-      <h2>Amendements ({amendements.length})</h2>
+      <h2>Amendements ({nombre.format(totalAmendements)})</h2>
       {#if amendements.length === 0}
         <p class="muted">Aucun amendement enregistré.</p>
       {:else}
+        {#if totalAmendements > amendements.length}
+          <p class="list-note">Les {amendements.length} plus récents :</p>
+        {/if}
         <ul class="list">
           {#each amendements as a (a.id)}
             <li class="list-item" data-sort={a.sort ?? ''}>
@@ -589,6 +598,7 @@
   .vote-titre { line-height: 1.4; }
 
   .muted { color: var(--color-text-muted); }
+  .list-note { font-size: 0.8rem; color: var(--color-text-muted); margin-bottom: 0.5rem; }
 
   .commission-item {
     border-bottom: 1px solid var(--color-border);

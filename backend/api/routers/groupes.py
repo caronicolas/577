@@ -150,7 +150,7 @@ async def get_groupe(
 
     actifs = [d for d in organe.deputes if d.actif]
     nb_femmes = sum(1 for d in actifs if d.sexe == "F")
-    nb_hommes = sum(1 for d in actifs if d.sexe == "H")
+    nb_hommes = sum(1 for d in actifs if d.sexe == "M")
 
     return GroupeDetail(
         id=organe.id,

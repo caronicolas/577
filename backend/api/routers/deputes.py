@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from api.mandats import LEGISLATURE_DEBUT, MOTION_DE_CENSURE, periodes
 from db.models import (
     Amendement,
     DatanDepute,
@@ -142,6 +143,9 @@ class DeputeDetail(BaseModel):
     scores_datan: Optional[ScoresDatan]
     votes: list[ScrutinResume]
     amendements: list[AmendementResume]
+    # Totaux sur toute la législature (les listes ci-dessus sont limitées)
+    nb_votes: dict[str, int]  # par position : pour, contre, abstention, nonVotant
+    nb_amendements: int
 
 
 # ---------------------------------------------------------------------------
@@ -245,6 +249,17 @@ async def get_depute(
     )
     amendements = (await session.execute(amendements_stmt)).scalars().all()
 
+    nb_votes_rows = await session.execute(
+        select(VoteDepute.position, func.count())
+        .where(VoteDepute.depute_id == depute_id)
+        .group_by(VoteDepute.position)
+    )
+    nb_amendements = (
+        await session.execute(
+            select(func.count()).where(Amendement.depute_id == depute_id)
+        )
+    ).scalar_one()
+
     # Scores Datan (optionnel — absent si non encore ingéré)
     datan = (
         await session.execute(
@@ -317,6 +332,8 @@ async def get_depute(
             )
             for a in amendements
         ],
+        nb_votes={position: nb for position, nb in nb_votes_rows.all()},
+        nb_amendements=nb_amendements,
     )
 
 
@@ -329,15 +346,14 @@ async def get_activites(
     Retourne l'activité journalière du député sur la 17e législature
     (depuis 2024-06-18). Agrège votes (VoteDepute + Scrutin) et
     amendements (Amendement). Seules les dates avec au moins un
-    événement sont retournées.
+    événement sont retournées, plus les jours de scrutin où il siégeait sans
+    participer.
     """
-    depute_exists = (
-        await session.execute(select(Depute.id).where(Depute.id == depute_id))
-    ).scalar_one_or_none()
-    if depute_exists is None:
+    depute = await session.get(Depute, depute_id)
+    if depute is None:
         raise HTTPException(status_code=404, detail="Député introuvable")
 
-    leg_debut = date(2024, 6, 18)
+    leg_debut = LEGISLATURE_DEBUT
     today = date.today()
 
     # -- Votes : date + position + titre scrutin ---------------------------------
@@ -434,10 +450,14 @@ async def get_activites(
         )
 
     # -- Jours de séance sans participation (absent) -----------------------------
-    # Compte le nombre de scrutins par date sur la période
+    # Compte le nombre de scrutins par date sur la période, hors motions de censure
     scrutins_par_date_stmt = (
         select(Scrutin.date_seance, func.count(Scrutin.id).label("nb"))
-        .where(Scrutin.date_seance >= leg_debut, Scrutin.date_seance <= today)
+        .where(
+            Scrutin.date_seance >= leg_debut,
+            Scrutin.date_seance <= today,
+            func.lower(func.coalesce(Scrutin.type_vote, "")) != MOTION_DE_CENSURE,
+        )
         .group_by(Scrutin.date_seance)
     )
     scrutins_par_date = {
@@ -445,8 +465,13 @@ async def get_activites(
         for row in (await session.execute(scrutins_par_date_stmt)).all()
     }
 
+    # Personne n'est absent avant son élection, après son départ ou pendant qu'il est
+    # au gouvernement
+    mandats = await periodes(session, depute)
+
     for seance_date, nb_scrutins in scrutins_par_date.items():
-        if seance_date not in data:
+        en_mandat = any(debut <= seance_date <= fin for debut, fin in mandats)
+        if en_mandat and seance_date not in data:
             # Aucune activité ce jour → absent
             data[seance_date] = {
                 "present": False,

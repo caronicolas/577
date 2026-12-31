@@ -75,6 +75,20 @@ class Depute(Base):
     )
 
 
+class Mandat(Base):
+    """Période pendant laquelle un député a siégé (plusieurs possibles).
+
+    Un député nommé ministre cesse de siéger puis peut revenir : une seule date de
+    début ne suffit pas pour savoir s'il était en poste le jour d'un scrutin.
+    """
+
+    __tablename__ = "mandats"
+
+    depute_id: Mapped[str] = mapped_column(ForeignKey("deputes.id"), primary_key=True)
+    date_debut: Mapped[date] = mapped_column(Date, primary_key=True)
+    date_fin: Mapped[Optional[date]] = mapped_column(Date)
+
+
 class Seance(Base):
     """Séance plénière (AN ou Sénat)."""
 
@@ -200,6 +214,8 @@ class VoteDepute(Base):
     position: Mapped[str] = mapped_column(
         String(20)
     )  # pour / contre / abstention / nonVotant
+    # Groupe au moment du vote (un député peut changer de groupe ensuite)
+    groupe_id: Mapped[Optional[str]] = mapped_column(ForeignKey("organes.id"))
 
     scrutin: Mapped["Scrutin"] = relationship(back_populates="votes")
     depute: Mapped["Depute"] = relationship(back_populates="votes")

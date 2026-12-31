@@ -54,7 +54,7 @@
     if (!scrutin?.votes) return [];
     const map = new Map<string, GroupeStats>();
     for (const v of scrutin.votes) {
-      if (v.position === 'absent') continue; // absents exclus des stats groupe
+      if (v.position === 'absent' || v.position === 'sansVote') continue; // exclus des stats groupe
       const sigle = v.groupe_sigle ?? '?';
       const couleur = v.groupe_couleur ?? '#cbcbcb';
       if (!map.has(sigle)) {
@@ -74,12 +74,29 @@
   const totalContre = $derived(groupeStats.reduce((s, g) => s + g.contre, 0));
   const totalAbstention = $derived(groupeStats.reduce((s, g) => s + g.abstention, 0));
   const maxVotes = $derived(Math.max(totalPour, totalContre, totalAbstention, 1));
+  // Motion de censure : seuls les votes pour sont recensés, personne n'est « absent »
+  const estMotion = $derived((scrutin?.type_vote ?? '').toLowerCase() === 'motion de censure');
+  const legendePositions = $derived(
+    estMotion
+      ? [
+          { pos: 'pour',      label: 'Pour',                   color: '#38a169' },
+          { pos: 'sansVote',  label: 'N’a pas voté la motion', color: '#cbd5e0' },
+          { pos: 'nonVotant', label: 'Non-votant',             color: '#718096' },
+        ]
+      : [
+          { pos: 'pour',       label: 'Pour',       color: '#38a169' },
+          { pos: 'contre',     label: 'Contre',     color: '#e53e3e' },
+          { pos: 'abstention', label: 'Abstention', color: '#a0aec0' },
+          { pos: 'nonVotant',  label: 'Non-votant', color: '#718096' },
+          { pos: 'absent',     label: 'Absent',     color: '#1a202c' },
+        ]
+  );
   const totalAbsents = $derived(scrutin?.votes?.filter((v: any) => v.position === 'absent').length ?? 0);
 
   const TYPE_VOTE_INFO: Record<string, string> = {
     'scrutin public solennel': 'Scrutin solennel — vote public et nominatif sur les textes les plus importants (budget, loi de finances, motion de confiance…). Chaque député·e vote individuellement et son vote est publié.',
     'scrutin public ordinaire': 'Scrutin ordinaire — vote public nominatif en séance plénière sur des textes courants. Moins médiatisé que le solennel, mais le vote de chaque député·e est également enregistré.',
-    'motion de censure': "Motion de censure — vote visant à renverser le gouvernement. Adoptée si la majorité absolue des membres de l'Assemblée vote pour.",
+    'motion de censure': "Motion de censure — vote visant à renverser le gouvernement. Adoptée si la majorité absolue des membres de l'Assemblée vote pour. Seuls les votes pour sont recensés : ne pas la voter n'est pas une absence.",
   };
 
   let barTooltip = $state<{ libelle: string; count: number; label: string; x: number; y: number } | null>(null);
@@ -152,10 +169,10 @@
     {#if scrutin.nombre_pours != null}
       <div class="stat pour"><span class="val">{scrutin.nombre_pours}</span><span class="lbl">pour</span></div>
     {/if}
-    {#if scrutin.nombre_contres != null}
+    {#if scrutin.nombre_contres != null && !estMotion}
       <div class="stat contre"><span class="val">{scrutin.nombre_contres}</span><span class="lbl">contre</span></div>
     {/if}
-    {#if scrutin.nombre_abstentions != null}
+    {#if scrutin.nombre_abstentions != null && !estMotion}
       <div class="stat"><span class="val">{scrutin.nombre_abstentions}</span><span class="lbl">abstentions</span></div>
     {/if}
     {#if totalAbsents > 0}
@@ -164,13 +181,7 @@
   </div>
 
   <div class="color-legend">
-    {#each [
-      { pos: 'pour',        label: 'Pour',       color: '#38a169' },
-      { pos: 'contre',      label: 'Contre',     color: '#e53e3e' },
-      { pos: 'abstention',  label: 'Abstention', color: '#a0aec0' },
-      { pos: 'nonVotant',   label: 'Non-votant', color: '#718096' },
-      { pos: 'absent',      label: 'Absent',     color: '#1a202c' },
-    ] as item}
+    {#each legendePositions as item}
       <button
         class="cl-item"
         class:cl-active={selectedPosition === item.pos}

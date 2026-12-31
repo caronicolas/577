@@ -63,6 +63,7 @@ class VoteDepute:
     scrutin_id: str
     depute_id: str
     position: str  # pour / contre / abstention / nonVotant
+    groupe_id: Optional[str] = None  # groupe au moment du vote
 
 
 # ---------------------------------------------------------------------------
@@ -102,6 +103,7 @@ def _extract_votes(scrutin_id: str, ventilation: dict) -> list[VoteDepute]:
             ("contre", "contres"),
             ("abstention", "abstentions"),
             ("nonVotant", "nonVotants"),
+            ("nonVotant", "nonVotantsVolontaires"),
         ):
             votants = _as_list((decompte.get(cle) or {}).get("votant"))
             for votant in votants:
@@ -112,6 +114,7 @@ def _extract_votes(scrutin_id: str, ventilation: dict) -> list[VoteDepute]:
                             scrutin_id=scrutin_id,
                             depute_id=depute_ref,
                             position=position,
+                            groupe_id=groupe.get("organeRef"),
                         )
                     )
 
@@ -389,6 +392,8 @@ async def persist_all(
         logger.info(
             "%d députés connus en base pour filtrage des votes", len(depute_ids)
         )
+        cur = await conn.execute("SELECT id FROM organes")
+        organe_ids = {row[0] for row in await cur.fetchall()}
 
         # 3. Votes : DELETE + COPY (beaucoup plus rapide qu'executemany)
         all_scrutin_ids = list(votes_par_scrutin.keys())
@@ -401,11 +406,14 @@ async def persist_all(
         for sid in all_scrutin_ids:
             for v in votes_par_scrutin[sid]:
                 if v.depute_id in depute_ids:
-                    lines.append(f"{v.scrutin_id}\t{v.depute_id}\t{v.position}\n")
+                    groupe = v.groupe_id if v.groupe_id in organe_ids else r"\N"
+                    lines.append(
+                        f"{v.scrutin_id}\t{v.depute_id}\t{v.position}\t{groupe}\n"
+                    )
         total_votes = len(lines)
         cur = conn.cursor()
         async with cur.copy(
-            "COPY votes_deputes (scrutin_id, depute_id, position) FROM STDIN"
+            "COPY votes_deputes (scrutin_id, depute_id, position, groupe_id) FROM STDIN"
         ) as copy:
             await copy.write("".join(lines).encode())
         await conn.commit()
