@@ -1,0 +1,10 @@
+# Ne jamais embarquer de secrets ni de fichiers locaux dans l'image
+.env
+.env.*
+.venv/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/
+tests/
+infra/
+backend/
