@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { photoSecours } from '$lib/photo';
+
   interface Props {
     id: string;
     depute: any;
@@ -28,7 +30,12 @@
 >
   <div class="tooltip-inner">
     {#if depute.url_photo}
-      <img src={depute.url_photo} alt={depute.nom ?? depute.depute_id} class="photo" />
+      <img
+        src={depute.url_photo}
+        alt={depute.nom ?? depute.depute_id}
+        class="photo"
+        use:photoSecours={{ id: depute.depute_id ?? depute.id, nom: depute.nom ?? '' }}
+      />
     {/if}
     <div class="content">
       <strong class="nom">{depute.nom ?? depute.depute_id}</strong>

@@ -3,6 +3,7 @@
   import ActivityCalendar from '$lib/components/ActivityCalendar.svelte';
   import ScoreGauges from '$lib/components/ScoreGauges.svelte';
   import { apiBase } from '$lib/api';
+  import { photoSecours } from '$lib/photo';
 
   const id = $derived($page.params.id);
 
@@ -22,19 +23,16 @@
   }
 
   let depute = $state<any>(null);
-  let amendements = $state<any[]>([]);
-  let votes = $state<any[]>([]);
-  let activites = $state<any[]>([]);
   let loading = $state(true);
   let error = $state<string | null>(null);
 
-  const commissions = $derived(
-    activites
-      .flatMap((a: any) =>
-        (a.commissions ?? []).map((c: any) => ({ ...c, date: a.date }))
-      )
-      .sort((a: any, b: any) => b.date.localeCompare(a.date))
-  );
+  // Le calendrier se charge à part : la fiche s'affiche sans l'attendre
+  let calendrier = $state<{ jours: any[]; commissions: any[] } | null>(null);
+  let calendrierEnErreur = $state(false);
+
+  const votes = $derived<any[]>(depute?.votes ?? []);
+  const amendements = $derived<any[]>(depute?.amendements ?? []);
+  const commissions = $derived<any[]>(calendrier?.commissions ?? []);
 
   // Totaux sur toute la législature : les listes affichées sont limitées à 100 lignes
   const nbVotes = $derived<Record<string, number>>(depute?.nb_votes ?? {});
@@ -58,26 +56,46 @@
     expandedCommissions = next;
   }
 
+  async function lire(chemin: string, signal: AbortSignal) {
+    const r = await fetch(`${apiBase}${chemin}`, { signal });
+    if (!r.ok) throw new Error(String(r.status));
+    return r.json();
+  }
+
+  async function chargerJour(date: string) {
+    const r = await fetch(`${apiBase}/deputes/${id}/activites?jour=${date}`);
+    if (!r.ok) throw new Error(String(r.status));
+    return (await r.json())[0] ?? null;
+  }
+
   $effect(() => {
+    // Annule les requêtes en cours si on passe à un autre député
+    const controleur = new AbortController();
+    const { signal } = controleur;
     loading = true;
     error = null;
-    Promise.all([
-      fetch(`${apiBase}/deputes/${id}`).then((r) => r.json()),
-      fetch(`${apiBase}/amendements?depute_id=${id}&limit=100`).then((r) => r.json()),
-      fetch(`${apiBase}/votes?depute_id=${id}&limit=100`).then((r) => r.json()),
-      fetch(`${apiBase}/deputes/${id}/activites`).then((r) => r.json()),
-    ])
-      .then(([d, a, v, act]) => {
+    depute = null;
+    calendrier = null;
+    calendrierEnErreur = false;
+
+    lire(`/deputes/${id}?votes_limit=100&amendements_limit=100`, signal)
+      .then((d) => {
         depute = d;
-        amendements = Array.isArray(a) ? a : (a.items ?? []);
-        votes = Array.isArray(v) ? v : (v.items ?? []);
-        activites = Array.isArray(act) ? act : (act.items ?? []);
         loading = false;
       })
-      .catch(() => {
-        error = 'Impossible de charger les données.';
+      .catch((e) => {
+        if (signal.aborted) return;
+        error = e.message === '404' ? 'Député introuvable.' : 'Impossible de charger les données.';
         loading = false;
       });
+
+    lire(`/deputes/${id}/calendrier`, signal)
+      .then((c) => (calendrier = c))
+      .catch(() => {
+        if (!signal.aborted) calendrierEnErreur = true;
+      });
+
+    return () => controleur.abort();
   });
 </script>
 
@@ -109,11 +127,7 @@
         alt={depute.nom}
         class="photo"
         loading="lazy"
-        onerror={(e) => {
-          const img = e.currentTarget as HTMLImageElement;
-          img.onerror = null;
-          img.src = `https://datan.fr/assets/imgs/deputes_original/depute_${depute.id.replace('PA', '')}.png`;
-        }}
+        use:photoSecours={{ id: depute.id, nom: depute.nom }}
       />
     {/if}
     <div class="meta">
@@ -208,7 +222,13 @@
 
   <section class="section">
     <h2>Activité — 17<sup>e</sup> législature</h2>
-    <ActivityCalendar {activites} dateDebut="2024-06-18" dateFin={new Date().toISOString().slice(0, 10)} />
+    {#if calendrier}
+      <ActivityCalendar jours={calendrier.jours} {chargerJour} dateDebut="2024-06-18" dateFin={new Date().toISOString().slice(0, 10)} />
+    {:else}
+      <p class="muted calendrier-attente">
+        {calendrierEnErreur ? 'Calendrier indisponible pour le moment.' : 'Chargement du calendrier…'}
+      </p>
+    {/if}
   </section>
 
   {#if depute.scores_datan}
@@ -220,8 +240,10 @@
 
   <div class="columns">
     <section class="col">
-      <h2>Commissions ({commissions.length})</h2>
-      {#if commissions.length === 0}
+      <h2>Commissions{calendrier ? ` (${commissions.length})` : ''}</h2>
+      {#if !calendrier}
+        <p class="muted">{calendrierEnErreur ? 'Indisponible pour le moment.' : 'Chargement…'}</p>
+      {:else if commissions.length === 0}
         <p class="muted">Aucune commission enregistrée.</p>
       {:else}
         <ul class="list">
@@ -310,8 +332,8 @@
                   {/if}
                   <span class="amend-sort" data-sort={a.sort ?? ''}>{a.sort ?? 'Déposé'}</span>
                 </div>
-                {#if a.expose_sommaire}
-                  <span class="amend-titre">{a.expose_sommaire.slice(0, 120)}{a.expose_sommaire.length > 120 ? '…' : ''}</span>
+                {#if a.extrait}
+                  <span class="amend-titre">{a.extrait.slice(0, 120)}{a.extrait.length > 120 ? '…' : ''}</span>
                 {:else if a.titre}
                   <span class="amend-titre">{a.titre}</span>
                 {/if}
@@ -598,6 +620,8 @@
   .vote-titre { line-height: 1.4; }
 
   .muted { color: var(--color-text-muted); }
+  /* Même hauteur que le calendrier : la page ne saute pas quand il arrive */
+  .calendrier-attente { min-height: 150px; }
   .list-note { font-size: 0.8rem; color: var(--color-text-muted); margin-bottom: 0.5rem; }
 
   .commission-item {
