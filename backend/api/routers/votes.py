@@ -3,9 +3,10 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.mandats import MOTION_DE_CENSURE, en_poste
 from db.models import Amendement, Depute, Organe, Scrutin, VoteDepute
 from db.session import get_session
 
@@ -45,7 +46,7 @@ class VoteDeputeItem(BaseModel):
     groupe_sigle: Optional[str]
     groupe_couleur: Optional[str]
     place_hemicycle: Optional[int]
-    position: str  # pour / contre / abstention / nonVotant / absent
+    position: str  # pour / contre / abstention / nonVotant / absent / sansVote
 
 
 class ScrutinDetail(BaseModel):
@@ -218,18 +219,23 @@ async def get_scrutin(
         raise HTTPException(status_code=404, detail="Scrutin introuvable")
     scrutin, expose_sommaire = result
 
-    # Tous les députés actifs avec leur vote éventuel (LEFT JOIN) — les absents
-    # n'ont pas de ligne dans votes_deputes et reçoivent position='absent'
+    # Les députés qui ont voté, plus ceux qui siégeaient ce jour-là sans voter. Se
+    # limiter aux députés actuels fausserait les anciens scrutins : il y manquerait
+    # les votes de ceux qui sont partis, et leurs successeurs y seraient "absents".
     votes_stmt = (
         select(Depute, Organe, VoteDepute.position)
-        .outerjoin(Organe, Depute.groupe_id == Organe.id)
         .outerjoin(
             VoteDepute,
             (VoteDepute.depute_id == Depute.id) & (VoteDepute.scrutin_id == scrutin_id),
         )
-        .where(Depute.actif == True)  # noqa: E712
+        .outerjoin(
+            Organe, func.coalesce(VoteDepute.groupe_id, Depute.groupe_id) == Organe.id
+        )
+        .where(or_(VoteDepute.position.is_not(None), en_poste(scrutin.date_seance)))
         .order_by(Depute.place_hemicycle)
     )
+    motion = (scrutin.type_vote or "").lower() == MOTION_DE_CENSURE
+    sans_vote = "sansVote" if motion else "absent"
     votes_rows = (await session.execute(votes_stmt)).all()
 
     return ScrutinDetail(
@@ -257,7 +263,7 @@ async def get_scrutin(
                 groupe_sigle=organe.sigle if organe else None,
                 groupe_couleur=organe.couleur if organe else None,
                 place_hemicycle=depute.place_hemicycle,
-                position=position if position is not None else "absent",
+                position=position if position is not None else sans_vote,
             )
             for depute, organe, position in votes_rows
         ],

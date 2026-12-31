@@ -15,6 +15,7 @@
     abstention: 'Abstention',
     nonVotant: 'Non-votant',
     absent: 'Absent',
+    sansVote: 'N’a pas voté la motion',
   };
 </script>
 
@@ -112,6 +113,7 @@
   .position[data-pos="abstention"] { color: #718096; }
   .position[data-pos="nonVotant"] { color: #718096; }
   .position[data-pos="absent"] { color: #1a202c; }
+  .position[data-pos="sansVote"] { color: #718096; }
 
   .groupe-libelle {
     font-size: 0.72rem;

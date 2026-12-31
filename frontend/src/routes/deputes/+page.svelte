@@ -1,5 +1,6 @@
 <script lang="ts">
   import { apiBase } from '$lib/api';
+  import seatsData from '$lib/data/hemicycle-seats.json';
 
   interface Groupe {
     id: string;
@@ -42,8 +43,10 @@
       groupes = data.sort((a, b) => b.nb_deputes - a.nb_deputes);
     });
 
+  // La numérotation des sièges va jusqu'à 650, avec des trous : comparer à 577 n'a pas de sens
+  const sieges = new Set(seatsData.seats.map((s) => s.place));
   const hors_hemicycle = $derived(
-    deputes.filter((d) => d.place_hemicycle != null && d.place_hemicycle > 577).length
+    deputes.filter((d) => d.place_hemicycle == null || !sieges.has(d.place_hemicycle)).length
   );
 
   const hasFilters = $derived(!!search || !!selectedGroupe || !!selectedDept);
@@ -164,14 +167,11 @@
     <span class="info-wrap" aria-describedby="info-tooltip">
       <span class="info-icon" aria-label="Information sur le nombre de députés">ⓘ</span>
       <span class="info-tooltip" id="info-tooltip" role="tooltip">
-        L'Assemblée compte 577 sièges.
+        L'Assemblée compte 577 sièges. Certains peuvent être vacants, en attendant un remplaçant
+        ou une élection partielle.
         {#if hors_hemicycle > 0}
-          {hors_hemicycle} suppléant{hors_hemicycle > 1 ? 's' : ''} récemment entré{hors_hemicycle > 1 ? 's' : ''} en fonction
-          n'apparaissent pas dans l'hémicycle : l'AN leur attribue un numéro de siège provisoire
-          (> 577) en attendant une réaffectation officielle. Ils figurent bien dans cette liste
-          et leurs fiches sont accessibles.
-        {:else}
-          Tous les députés actifs ont un siège attribué dans l'hémicycle.
+          {hors_hemicycle} député{hors_hemicycle > 1 ? 's n’ont' : ' n’a'} pas encore de place attribuée
+          dans l'hémicycle, mais {hors_hemicycle > 1 ? 'figurent' : 'figure'} bien dans cette liste.
         {/if}
       </span>
     </span>

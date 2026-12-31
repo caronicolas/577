@@ -90,6 +90,33 @@ def _semaine_precedente() -> tuple[date, date]:
     return lundi, dimanche
 
 
+# Pour chaque scrutin, part des députés du groupe en poste ce jour-là qui ont voté pour,
+# contre ou se sont abstenus. Les absents n'ont pas de ligne dans votes_deputes : il
+# faut partir des députés en poste, pas des votes. Sont exclus les non-votants
+# (président de séance, ministres) et les motions de censure, où seuls les votes
+# favorables sont recensés. Groupes d'au moins 10 députés.
+_PARTICIPATION = """
+    SELECT
+        o.sigle,
+        COUNT(*) FILTER (WHERE vd.position IN ('pour', 'contre', 'abstention')) * 100.0
+            / NULLIF(COUNT(*) FILTER (WHERE vd.position IS DISTINCT FROM 'nonVotant'),
+                     0) AS taux,
+        COUNT(DISTINCT d.id) AS nb_membres
+    FROM scrutins s
+    JOIN mandats m
+      ON m.date_debut <= s.date_seance
+     AND (m.date_fin IS NULL OR m.date_fin >= s.date_seance)
+    JOIN deputes d ON d.id = m.depute_id
+    LEFT JOIN votes_deputes vd ON vd.scrutin_id = s.id AND vd.depute_id = d.id
+    JOIN organes o ON o.id = COALESCE(vd.groupe_id, d.groupe_id)
+    WHERE s.date_seance BETWEEN %(debut)s AND %(fin)s
+      AND LOWER(COALESCE(s.type_vote, '')) <> 'motion de censure'
+    GROUP BY o.id, o.sigle
+    HAVING COUNT(DISTINCT d.id) >= 10
+    ORDER BY taux DESC NULLS LAST, o.sigle
+"""
+
+
 async def _get_stats(lundi: date, dimanche: date) -> tuple[int, list[dict]]:
     """Retourne (nb_scrutins, participation_par_groupe)."""
     conn_params = _get_conn_params()
@@ -107,33 +134,14 @@ async def _get_stats(lundi: date, dimanche: date) -> tuple[int, list[dict]]:
         if nb_scrutins == 0:
             return 0, []
 
-        # Taux de participation par groupe (groupes avec >= 10 membres actifs)
         rows = await (
-            await conn.execute(
-                """
-                SELECT
-                    o.sigle,
-                    ROUND(
-                        COUNT(DISTINCT CASE WHEN vd.position != 'nonVotant'
-                            THEN vd.depute_id END)::numeric
-                        / NULLIF(COUNT(DISTINCT vd.depute_id), 0) * 100
-                    ) AS taux,
-                    COUNT(DISTINCT vd.depute_id) AS nb_membres
-                FROM votes_deputes vd
-                JOIN deputes d ON d.id = vd.depute_id AND d.actif = true
-                JOIN organes o ON o.id = d.groupe_id
-                JOIN scrutins s ON s.id = vd.scrutin_id
-                WHERE s.date_seance >= %s AND s.date_seance <= %s
-                GROUP BY o.id, o.sigle
-                HAVING COUNT(DISTINCT vd.depute_id) >= 10
-                ORDER BY taux DESC
-                """,
-                (lundi, dimanche),
-            )
+            await conn.execute(_PARTICIPATION, {"debut": lundi, "fin": dimanche})
         ).fetchall()
 
     groupes = [
-        {"sigle": r[0], "taux": int(r[1]), "nb_membres": int(r[2])} for r in rows
+        {"sigle": r[0], "taux": round(r[1]), "nb_membres": int(r[2])}
+        for r in rows
+        if r[1] is not None
     ]
     return nb_scrutins, groupes
 
@@ -156,11 +164,11 @@ def _formate_post(
     Exemple :
     📊 Semaine du 21 avr. — 8 votes
 
-    Participation :
-    🥇 RN : 91%
-    🥈 EPR : 88%
-    🥉 SOC : 84%
-    ⬇️ LIOT : 58%
+    Participation moyenne par vote :
+    🥇 RN : 41%
+    🥈 EPR : 38%
+    🥉 SOC : 34%
+    ⬇️ LIOT : 18%
 
     👉 les577.fr/votes
     """
@@ -171,7 +179,7 @@ def _formate_post(
     )
     footer = f"👉 {URL_PATH}"
 
-    lines = ["Participation aux votes :"]
+    lines = ["Participation moyenne par vote :"]
     if len(groupes) >= 2:
         # Top 3 + dernier
         top = groupes[: min(3, len(groupes) - 1)]
@@ -270,6 +278,10 @@ async def _main() -> dict:
     if nb_scrutins == 0:
         logger.info("Aucun scrutin la semaine précédente, rien à poster.")
         return {"status": "skipped", "reason": "no_scrutins"}
+
+    if not groupes:
+        logger.info("Aucun taux de participation calculable, rien à poster.")
+        return {"status": "skipped", "reason": "no_stats"}
 
     text = _formate_post(lundi, dimanche, nb_scrutins, groupes)
     logger.info("Post (%d chars) : %s", len(text), text[:80].replace("\n", " "))

@@ -30,6 +30,7 @@
     abstention: '#a0aec0',
     nonVotant: '#718096',
     absent: '#1a202c',
+    sansVote: '#cbd5e0',
   };
 
   const DIMMED_COLOR = '#e2e8f0';
@@ -112,7 +113,7 @@
       const groupe = d.groupe?.sigle ?? '';
       return groupe ? `${nom}, ${groupe}, siège ${seat.place}` : `${nom}, siège ${seat.place}`;
     }
-    const pos = d.position ? `, ${d.position}` : '';
+    const pos = d.position ? `, ${d.position === 'sansVote' ? 'n’a pas voté la motion' : d.position}` : '';
     return `${nom}${pos}, siège ${seat.place}`;
   }
 </script>

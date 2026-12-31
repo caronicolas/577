@@ -9,7 +9,7 @@ import json
 import logging
 import os
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Optional
 from urllib.parse import unquote
@@ -31,6 +31,10 @@ ZIP_URL_HISTORIQUE = (
     "/AMO30_tous_acteurs_tous_mandats_tous_organes_historique.json.zip"
 )
 LEGISLATURE = 17
+
+# En dessous, l'archive est considérée comme tronquée : on refuse de marquer les autres
+# députés inactifs (577 sièges, quelques-uns vacants)
+NB_DEPUTES_MIN = 500
 
 
 # ---------------------------------------------------------------------------
@@ -57,6 +61,8 @@ class DeputeNormalise:
     mandat_fin: Optional[date] = None
     legislature: int = LEGISLATURE
     groupe_id: Optional[str] = None
+    # Toutes les périodes où le député a siégé : (début, fin ou None)
+    periodes: list[tuple[date, Optional[date]]] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -82,21 +88,44 @@ def _as_list(value: object) -> list:
     return list(value)
 
 
-def _find_mandat_an(mandats: list[dict]) -> dict | None:
-    for m in mandats:
-        if m.get("typeOrgane") == "ASSEMBLEE" and str(m.get("legislature", "")) == str(
-            LEGISLATURE
-        ):
-            return m
-    return None
+def _debut_mandat(mandat: dict) -> date | None:
+    """Date à partir de laquelle le député siège vraiment.
+
+    Pour un ancien ministre revenu à l'Assemblée, dateDebut reste celle de l'élection
+    générale : seule datePriseFonction donne la date de retour.
+    """
+    return _parse_date(
+        (mandat.get("mandature") or {}).get("datePriseFonction")
+    ) or _parse_date(mandat.get("dateDebut"))
+
+
+def _find_mandats_an(mandats: list[dict]) -> list[dict]:
+    """Mandats de député de la législature, du plus ancien au plus récent."""
+    trouves = [
+        m
+        for m in mandats
+        if m.get("typeOrgane") == "ASSEMBLEE"
+        and str(m.get("legislature", "")) == str(LEGISLATURE)
+        and _debut_mandat(m)
+    ]
+    return sorted(trouves, key=lambda m: _debut_mandat(m) or date.min)
 
 
 def _find_groupe_id(mandats: list[dict]) -> str | None:
-    for m in mandats:
-        if m.get("typeOrgane") == "GP" and not m.get("dateFin"):
-            refs = _as_list(m.get("organes", {}).get("organeRef"))
-            return refs[0] if refs else None
-    return None
+    """Groupe actuel, ou dernier groupe connu pour un ancien député."""
+    groupes = [
+        m
+        for m in mandats
+        if m.get("typeOrgane") == "GP"
+        and str(m.get("legislature") or LEGISLATURE) == str(LEGISLATURE)
+    ]
+    if not groupes:
+        return None
+    dernier = max(
+        groupes, key=lambda m: (not m.get("dateFin"), str(m.get("dateDebut") or ""))
+    )
+    refs = _as_list((dernier.get("organes") or {}).get("organeRef"))
+    return refs[0] if refs else None
 
 
 def _normalise_acteur(acteur: dict) -> DeputeNormalise | None:
@@ -124,7 +153,8 @@ def _normalise_acteur(acteur: dict) -> DeputeNormalise | None:
         profession = profession_val if isinstance(profession_val, str) else None
 
         mandats = _as_list(acteur.get("mandats", {}).get("mandat"))
-        mandat_an = _find_mandat_an(mandats)
+        mandats_an = _find_mandats_an(mandats)
+        mandat_an = mandats_an[-1] if mandats_an else None
         groupe_id = _find_groupe_id(mandats)
 
         num_dept = nom_circo = num_circo = mandat_debut = mandat_fin = None
@@ -139,7 +169,7 @@ def _normalise_acteur(acteur: dict) -> DeputeNormalise | None:
             except (KeyError, ValueError, TypeError):
                 pass
 
-            mandat_debut = _parse_date(mandat_an.get("dateDebut"))
+            mandat_debut = _debut_mandat(mandat_an)
             mandat_fin = _parse_date(mandat_an.get("dateFin"))
 
             try:
@@ -176,6 +206,11 @@ def _normalise_acteur(acteur: dict) -> DeputeNormalise | None:
             mandat_debut=mandat_debut,
             mandat_fin=mandat_fin,
             groupe_id=groupe_id,
+            periodes=[
+                (debut, _parse_date(m.get("dateFin")))
+                for m in mandats_an
+                if (debut := _debut_mandat(m))
+            ],
         )
     except Exception:
         logger.warning(
@@ -389,13 +424,20 @@ _INSERT_HISTORIQUE = """
         %(url_photo)s, %(url_an)s, %(mandat_debut)s, %(mandat_fin)s,
         false, %(legislature)s, %(groupe_id)s, now()
     )
-    ON CONFLICT (id) DO NOTHING
+    ON CONFLICT (id) DO UPDATE SET
+        mandat_debut = EXCLUDED.mandat_debut,
+        mandat_fin   = EXCLUDED.mandat_fin,
+        groupe_id    = COALESCE(EXCLUDED.groupe_id, deputes.groupe_id),
+        updated_at   = now()
+    WHERE deputes.actif = false
 """
 
 
 async def upsert_deputes_historiques(deputes: list[DeputeNormalise]) -> int:
-    """Insère les ex-députés manquants avec actif=false.
-    ON CONFLICT DO NOTHING : ne touche pas aux députés déjà en base (actifs).
+    """Insère les ex-députés manquants avec actif=false et complète les autres.
+
+    Un député qui part disparaît de l'archive des députés actifs : sa date de fin de
+    mandat n'est connue que par l'historique. Les députés actifs ne sont pas touchés.
     """
     async with await psycopg.AsyncConnection.connect(**_get_conn_params()) as conn:
         rows = await conn.execute("SELECT id FROM organes")
@@ -428,12 +470,42 @@ async def upsert_deputes_historiques(deputes: list[DeputeNormalise]) -> int:
             )
             inserted += cur.rowcount
         await conn.commit()
-        logger.info("%d ex-députés insérés depuis le ZIP historique", inserted)
+        logger.info(
+            "%d ex-députés insérés ou mis à jour depuis le ZIP historique", inserted
+        )
 
     return inserted
 
 
+async def remplacer_mandats(deputes: list[DeputeNormalise]) -> int:
+    """Remplace toutes les périodes de mandat par celles de l'historique."""
+    if len(deputes) < NB_DEPUTES_MIN:
+        raise ValueError(f"Historique incomplet : {len(deputes)} députés seulement")
+
+    async with await psycopg.AsyncConnection.connect(**_get_conn_params()) as conn:
+        cur = await conn.execute("SELECT id FROM deputes")
+        connus = {row[0] for row in await cur.fetchall()}
+        lignes = {
+            (d.id, debut): fin
+            for d in deputes
+            if d.id in connus
+            for debut, fin in d.periodes
+        }
+        await conn.execute("DELETE FROM mandats")
+        async with conn.cursor() as c:
+            async with c.copy(
+                "COPY mandats (depute_id, date_debut, date_fin) FROM STDIN"
+            ) as copy:
+                for (depute_id, debut), fin in lignes.items():
+                    await copy.write_row((depute_id, debut, fin))
+    logger.info("%d périodes de mandat enregistrées", len(lignes))
+    return len(lignes)
+
+
 async def upsert_deputes(deputes: list[DeputeNormalise]) -> int:
+    if len(deputes) < NB_DEPUTES_MIN:
+        raise ValueError(f"Archive incomplète : {len(deputes)} députés seulement")
+
     async with await psycopg.AsyncConnection.connect(**_get_conn_params()) as conn:
         # Récupère les IDs d'organes valides pour filtrer en Python (évite
         # le CASE WHEN EXISTS côté SQL qui cause des erreurs psycopg avec
@@ -500,7 +572,14 @@ async def _main() -> dict:
     count_histo = await upsert_deputes_historiques(deputes_histo)
     logger.info("%d ex-députés insérés depuis l'historique", count_histo)
 
-    return {"status": "ok", "upserted": count, "historique_inserted": count_histo}
+    nb_mandats = await remplacer_mandats(deputes_histo)
+
+    return {
+        "status": "ok",
+        "upserted": count,
+        "historique_inserted": count_histo,
+        "mandats": nb_mandats,
+    }
 
 
 def handle(event: dict, context: object) -> dict:

@@ -90,12 +90,20 @@
     const parts: string[] = [date];
     if (!a.present) parts.push('Absent');
     else {
-      parts.push('Présent');
-      if (a.a_vote) parts.push('· a voté');
+      parts.push(activiteLabel(a));
       if (a.a_pris_parole) parts.push('· prise de parole');
       if (a.a_depose_amendement) parts.push('· amendement');
     }
     return parts.join(' ');
+  }
+
+  /** Ce qui est réellement constaté ce jour-là : déposer un amendement ou siéger en
+   *  commission ne prouve pas une présence en séance. */
+  function activiteLabel(a: Activite): string {
+    if (a.a_vote) return 'A voté en séance';
+    if (a.votes.length > 0) return 'Présent en séance, non-votant';
+    if (a.a_commission) return 'Présent en commission';
+    return 'Amendement déposé';
   }
 
   const monthLabels = $derived.by(() => {
@@ -274,7 +282,7 @@
         </div>
       {/if}
     {:else}
-      <div class="tooltip-line">Présent en séance</div>
+      <div class="tooltip-line">{activiteLabel(a)}</div>
       {#if a.votes.length > 0}
         <div class="tooltip-section">Votes</div>
         {#each a.votes as v}
@@ -310,8 +318,8 @@
 {/if}
 
 <div class="legend">
-  <span class="swatch" style="background: var(--color-absent)"></span> Absent
-  <span class="swatch" style="background: var(--color-present)"></span> Présent
+  <span class="swatch" style="background: var(--color-absent)"></span> Absent des scrutins
+  <span class="swatch" style="background: var(--color-present)"></span> Actif sans vote
   <span class="swatch" style="background: var(--color-vote)"></span> A voté
   <span class="swatch" style="background: var(--color-vote-actif)"></span> A voté + intervention
   <span class="swatch" style="background: var(--color-commission)"></span> Commission
