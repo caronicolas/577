@@ -133,10 +133,11 @@ async def get_agenda(
             )
         )
 
-    # Dédupliquer les réunions par (date, organe_id, heure_debut)
+    # Dédupliquer les réunions par (date, organe, heure_debut). Sans organe connu,
+    # deux réunions à la même heure sont différentes : on se rabat sur leur id.
     reunions_vues: set[tuple] = set()
     for r in reunions:
-        dedup_key = (r.date, r.organe_id, r.heure_debut)
+        dedup_key = (r.date, r.organe_id or r.id, r.heure_debut)
         if dedup_key in reunions_vues:
             continue
         reunions_vues.add(dedup_key)
