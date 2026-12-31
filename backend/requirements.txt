@@ -1,8 +1,10 @@
 # API
-fastapi==0.115.6
-uvicorn[standard]==0.32.1
-python-multipart==0.0.12
-slowapi==0.1.9
+# fastapi >= 0.137 désactive silencieusement slowapi 0.1.10 (routes des routers
+# ignorées par le middleware) : voir tests/test_rate_limit.py avant de monter.
+fastapi==0.136.3
+starlette==1.11.2
+uvicorn[standard]==0.58.0
+slowapi==0.1.10
 
 # Base de données
 sqlalchemy==2.0.36
@@ -20,9 +22,8 @@ httpx==0.28.1
 tenacity==9.0.0
 
 # Dev / tests
-pytest==8.3.4
-pytest-asyncio==0.24.0
-httpx==0.28.1
-black==24.10.0
+pytest==9.2.0
+pytest-asyncio==1.5.0
+black==26.12.0
 isort==5.13.2
 ruff==0.8.4

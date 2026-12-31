@@ -23,15 +23,13 @@ TYPES_A_POSTER = ("scrutin public solennel", "motion de censure")
 
 
 def upgrade() -> None:
-    op.execute(
-        """
+    op.execute("""
         UPDATE scrutins
         SET bluesky_posted_at = NOW()
         WHERE bluesky_posted_at IS NULL
           AND type_vote = ANY(ARRAY['scrutin public solennel', 'motion de censure'])
           AND date_seance < CURRENT_DATE - INTERVAL '3 days'
-        """
-    )
+        """)
 
 
 def downgrade() -> None:

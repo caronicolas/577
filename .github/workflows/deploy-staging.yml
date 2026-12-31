@@ -187,6 +187,8 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # toutes les branches, pour retrouver la migration d'une autre PR
 
       - uses: actions/setup-python@v6
         with:
@@ -195,6 +197,13 @@ jobs:
           cache-dependency-path: backend/requirements.txt
 
       - run: pip install -r requirements.txt
+
+      # La base de staging est partagée entre les PR : si une autre PR y a appliqué
+      # sa migration, on revient au dernier ancêtre connu de cette branche.
+      - name: Recaler la révision Alembic si besoin
+        run: python ../.github/scripts/recaler_revision_staging.py
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL_STAGING }}
 
       - name: alembic upgrade head
         run: alembic upgrade head

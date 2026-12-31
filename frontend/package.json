@@ -23,5 +23,8 @@
   "dependencies": {
     "@rive-app/canvas": "^2.23.8"
   },
-  "type": "module"
+  "type": "module",
+  "overrides": {
+    "cookie": "^0.7.2"
+  }
 }

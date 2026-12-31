@@ -22,13 +22,11 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.execute(
-        """
+    op.execute("""
         UPDATE reunions_commission
         SET bluesky_posted_at = NOW()
         WHERE bluesky_posted_at IS NULL
-        """
-    )
+        """)
 
 
 def downgrade() -> None:
