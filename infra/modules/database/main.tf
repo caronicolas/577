@@ -18,7 +18,21 @@ resource "scaleway_rdb_instance" "main" {
   project_id     = var.project_id
   region         = "fr-par"
 
+  private_network {
+    pn_id       = var.private_network_id
+    enable_ipam = true
+  }
+
+  # Accès public, à garder déclaré : sans ce bloc, Scaleway pourrait retirer l'adresse
+  # dont GitHub Actions a besoin pour les migrations
+  load_balancer {}
+
   tags = ["an577", "production"]
+
+  # Recréer l'instance effacerait toutes les données
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "scaleway_rdb_database" "main" {

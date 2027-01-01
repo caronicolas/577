@@ -30,12 +30,18 @@ provider "scaleway" {
   zone       = "fr-par-1"
 }
 
+module "network" {
+  source     = "./modules/network"
+  project_id = var.scw_project_id
+}
+
 module "database" {
-  source      = "./modules/database"
-  project_id  = var.scw_project_id
-  db_name     = var.db_name
-  db_user     = var.db_user
-  db_password = var.db_password
+  source             = "./modules/database"
+  project_id         = var.scw_project_id
+  db_name            = var.db_name
+  db_user            = var.db_user
+  db_password        = var.db_password
+  private_network_id = module.network.private_network_id
 }
 
 module "containers" {
