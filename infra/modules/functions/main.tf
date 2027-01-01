@@ -31,6 +31,8 @@ resource "scaleway_function" "ingest_scrutins" {
   zip_file     = "functions/scrutins.zip"
   deploy       = true
 
+  private_network_id = var.private_network_id
+
   environment_variables = {
     ASSEMBLEE_API_BASE_URL = var.assemblee_api_base_url
     BUILD_HASH             = lookup(var.zip_hashes, "scrutins", "")
@@ -65,6 +67,8 @@ resource "scaleway_function" "ingest_organes" {
   zip_file     = "functions/organes.zip"
   deploy       = true
 
+  private_network_id = var.private_network_id
+
   environment_variables = {
     ASSEMBLEE_API_BASE_URL = var.assemblee_api_base_url
     BUILD_HASH             = lookup(var.zip_hashes, "organes", "")
@@ -92,6 +96,8 @@ resource "scaleway_function" "ingest_deputes" {
   memory_limit = 256
   zip_file     = "functions/deputes.zip"
   deploy       = true
+
+  private_network_id = var.private_network_id
 
   environment_variables = {
     ASSEMBLEE_API_BASE_URL = var.assemblee_api_base_url
@@ -122,6 +128,8 @@ resource "scaleway_function" "ingest_agenda" {
   zip_file     = "functions/agenda.zip"
   deploy       = true
 
+  private_network_id = var.private_network_id
+
   environment_variables = {
     BUILD_HASH = lookup(var.zip_hashes, "agenda", "")
   }
@@ -148,6 +156,8 @@ resource "scaleway_function" "ingest_amendements" {
   memory_limit = 1024
   zip_file     = "functions/amendements.zip"
   deploy       = true
+
+  private_network_id = var.private_network_id
 
   environment_variables = {
     ASSEMBLEE_API_BASE_URL = var.assemblee_api_base_url
@@ -176,6 +186,8 @@ resource "scaleway_function" "ingest_prises_de_parole" {
   memory_limit = 1024
   zip_file     = "functions/prises_de_parole.zip"
   deploy       = true
+
+  private_network_id = var.private_network_id
 
   environment_variables = {
     BUILD_HASH = lookup(var.zip_hashes, "prises_de_parole", "")
@@ -208,6 +220,8 @@ resource "scaleway_function" "post_agenda_bluesky" {
   zip_file     = "functions/post_agenda.zip"
   deploy       = true
 
+  private_network_id = var.private_network_id
+
   environment_variables = {
     BUILD_HASH = lookup(var.zip_hashes, "post_agenda", "")
   }
@@ -236,6 +250,8 @@ resource "scaleway_function" "post_commissions_bluesky" {
   memory_limit = 128
   zip_file     = "functions/post_commissions.zip"
   deploy       = true
+
+  private_network_id = var.private_network_id
 
   environment_variables = {
     BUILD_HASH = lookup(var.zip_hashes, "post_commissions", "")
@@ -266,6 +282,8 @@ resource "scaleway_function" "ingest_datan" {
   zip_file     = "functions/datan.zip"
   deploy       = true
 
+  private_network_id = var.private_network_id
+
   environment_variables = {
     GOUV_API_BASE_URL = var.gouv_api_base_url
     BUILD_HASH        = lookup(var.zip_hashes, "datan", "")
@@ -293,6 +311,8 @@ resource "scaleway_function" "post_scrutins_bluesky" {
   memory_limit = 128
   zip_file     = "functions/post_scrutins.zip"
   deploy       = true
+
+  private_network_id = var.private_network_id
 
   environment_variables = {
     BUILD_HASH = lookup(var.zip_hashes, "post_scrutins", "")
@@ -328,6 +348,8 @@ resource "scaleway_function" "post_stats_hebdo_bluesky" {
   memory_limit = 128
   zip_file     = "functions/post_stats_hebdo.zip"
   deploy       = true
+
+  private_network_id = var.private_network_id
 
   environment_variables = {
     BUILD_HASH = lookup(var.zip_hashes, "post_stats_hebdo", "")

@@ -20,6 +20,7 @@ output "password" {
   sensitive = true
 }
 
+# Accès public, réservé à GitHub Actions (migrations, imports manuels)
 output "connection_url" {
   value = try(
     format(
@@ -31,6 +32,20 @@ output "connection_url" {
       var.db_name
     ),
     null
+  )
+  sensitive = true
+}
+
+# Accès par le réseau privé, pour l'API et les fonctions. Sans try() : mieux vaut un
+# déploiement en échec qu'une API sans base de données.
+output "private_connection_url" {
+  value = format(
+    "postgresql+asyncpg://%s:%s@%s:%s/%s",
+    var.db_user,
+    replace(replace(replace(var.db_password, "@", "%40"), "#", "%23"), ":", "%3A"),
+    scaleway_rdb_instance.main.private_network[0].ip,
+    scaleway_rdb_instance.main.private_network[0].port,
+    var.db_name
   )
   sensitive = true
 }

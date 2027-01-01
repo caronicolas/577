@@ -31,3 +31,7 @@ variable "zip_hashes" {
   default     = {}
 }
 
+variable "private_network_id" {
+  description = "Réseau privé qui donne accès à la base de données"
+  type        = string
+}

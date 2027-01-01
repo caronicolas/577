@@ -45,16 +45,18 @@ module "database" {
 }
 
 module "containers" {
-  source       = "./modules/containers"
-  project_id   = var.scw_project_id
-  database_url = module.database.connection_url
-  image_tag    = var.api_image_tag
+  source             = "./modules/containers"
+  project_id         = var.scw_project_id
+  database_url       = module.database.private_connection_url
+  private_network_id = module.network.private_network_id
+  image_tag          = var.api_image_tag
 }
 
 module "functions" {
   source                 = "./modules/functions"
   project_id             = var.scw_project_id
-  database_url           = module.database.connection_url
+  database_url           = module.database.private_connection_url
+  private_network_id     = module.network.private_network_id
   assemblee_api_base_url = var.assemblee_api_base_url
   gouv_api_base_url      = var.gouv_api_base_url
   bsky_identifier        = var.bsky_identifier
