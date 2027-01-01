@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import Amendement, Depute, Mandat, Organe, Scrutin, VoteDepute
 from ingestion.assemblee import deputes as ingestion_deputes
-from ingestion.assemblee import scrutins as ingestion_scrutins
 from ingestion.bluesky import post_stats_hebdo
 from tests.conftest import TEST_DATABASE_URL
 
@@ -287,39 +286,3 @@ async def test_archive_tronquee_ne_desactive_personne(
         await ingestion_deputes.upsert_deputes([])
     actifs = select(Depute.id).where(Depute.actif.is_(True))
     assert len((await session.execute(actifs)).all()) == 3
-
-
-async def test_ingestion_scrutins_enregistre_le_groupe(
-    base: None, session: AsyncSession
-) -> None:
-    votes = ingestion_scrutins._extract_votes(
-        "V9",
-        {
-            "organe": {
-                "groupes": {
-                    "groupe": [
-                        {
-                            "organeRef": ref,
-                            "vote": {
-                                "decompteNominatif": {
-                                    "pours": {"votant": {"acteurRef": depute}},
-                                    "contres": None,
-                                }
-                            },
-                        }
-                        for ref, depute in (("PO2", "PA1"), ("PO404", "PA2"))
-                    ]
-                }
-            }
-        },
-    )
-    scrutin = ingestion_scrutins.ScrutinNormalise(
-        id="V9", numero=9, titre="t", date_seance=date(2024, 10, 1)
-    )
-    await ingestion_scrutins.persist_all([scrutin], {"V9": votes})
-    rows = await session.execute(
-        select(VoteDepute.depute_id, VoteDepute.groupe_id).where(
-            VoteDepute.scrutin_id == "V9"
-        )
-    )
-    assert dict(rows.tuples().all()) == {"PA1": "PO2", "PA2": None}

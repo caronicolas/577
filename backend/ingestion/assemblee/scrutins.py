@@ -10,12 +10,14 @@ Structure du ZIP :
 """
 
 import asyncio
+import hashlib
 import io
 import json
 import logging
 import os
 import zipfile
-from dataclasses import dataclass
+from collections.abc import Iterator
+from dataclasses import astuple, dataclass
 from datetime import date
 from typing import Optional
 from urllib.parse import unquote
@@ -31,6 +33,7 @@ ZIP_URL = (
     "/17/loi/scrutins/Scrutins.json.zip"
 )
 LEGISLATURE = 17
+TAILLE_LOT = 500  # scrutins écrits par transaction
 
 
 # ---------------------------------------------------------------------------
@@ -221,14 +224,14 @@ async def _download_zip(client: httpx.AsyncClient) -> bytes:
     logger.info("Téléchargement ZIP : %s", ZIP_URL)
     r = await client.get(ZIP_URL, timeout=120, follow_redirects=True)
     r.raise_for_status()
+    # En maintenance, l'AN répond 200 avec une page HTML à la place du ZIP
+    if not r.content.startswith(b"PK"):
+        raise ValueError(f"Réponse inattendue (pas un ZIP) pour {ZIP_URL}")
     return r.content
 
 
-def _parse_zip(
-    content: bytes,
-) -> tuple[list[ScrutinNormalise], list[VoteDepute]]:
-    scrutins: list[ScrutinNormalise] = []
-    votes: list[VoteDepute] = []
+def _parse_zip(content: bytes) -> Iterator[tuple[ScrutinNormalise, list[VoteDepute]]]:
+    """Lit les scrutins un par un, pour ne pas garder tous les votes en mémoire."""
     errors = 0
 
     with zipfile.ZipFile(io.BytesIO(content)) as zf:
@@ -238,34 +241,16 @@ def _parse_zip(
         for name in json_files:
             try:
                 data = json.loads(zf.read(name))
-                scrutin = data.get("scrutin", data)
-                result = _normalise_scrutin(scrutin)
-                if result:
-                    s, v = result
-                    scrutins.append(s)
-                    votes.extend(v)
+                result = _normalise_scrutin(data.get("scrutin", data))
             except Exception:
                 logger.warning("Fichier ignoré : %s", name, exc_info=True)
                 errors += 1
+                continue
+            if result:
+                yield result
 
     if errors:
         logger.warning("%d fichiers n'ont pas pu être parsés", errors)
-
-    return scrutins, votes
-
-
-async def fetch_all_scrutins() -> tuple[list[ScrutinNormalise], list[VoteDepute]]:
-    async with httpx.AsyncClient() as client:
-        content = await _download_zip(client)
-
-    scrutins, votes = _parse_zip(content)
-    logger.info(
-        "%d scrutins récupérés, %d votes nominatifs (législature %d)",
-        len(scrutins),
-        len(votes),
-        LEGISLATURE,
-    )
-    return scrutins, votes
 
 
 # ---------------------------------------------------------------------------
@@ -323,103 +308,121 @@ def _get_conn_params() -> dict:
 # Upsert PostgreSQL
 # ---------------------------------------------------------------------------
 
-_UPSERT_SCRUTIN = """
-    INSERT INTO scrutins (
-        id, numero, titre, date_seance, type_vote, sort,
-        nombre_votants, nombre_pours, nombre_contres, nombre_abstentions,
-        url_an, ref_amendement, objet_libelle, dossier_ref, dossier_libelle,
-        legislature, updated_at
-    ) VALUES (
-        %(id)s, %(numero)s, %(titre)s, %(date_seance)s, %(type_vote)s, %(sort)s,
-        %(nombre_votants)s, %(nombre_pours)s, %(nombre_contres)s,
-        %(nombre_abstentions)s, %(url_an)s, %(ref_amendement)s,
-        %(objet_libelle)s, %(dossier_ref)s, %(dossier_libelle)s,
-        %(legislature)s, now()
-    )
+_COLONNES = (
+    "id",
+    "numero",
+    "titre",
+    "date_seance",
+    "type_vote",
+    "sort",
+    "nombre_votants",
+    "nombre_pours",
+    "nombre_contres",
+    "nombre_abstentions",
+    "url_an",
+    "ref_amendement",
+    "objet_libelle",
+    "dossier_ref",
+    "dossier_libelle",
+    "legislature",
+    "empreinte",
+)
+
+_UPSERT_SCRUTIN = f"""
+    INSERT INTO scrutins ({", ".join(_COLONNES)}, updated_at)
+    VALUES ({", ".join(["%s"] * len(_COLONNES))}, now())
     ON CONFLICT (id) DO UPDATE SET
-        titre              = EXCLUDED.titre,
-        type_vote          = EXCLUDED.type_vote,
-        sort               = EXCLUDED.sort,
-        nombre_votants     = EXCLUDED.nombre_votants,
-        nombre_pours       = EXCLUDED.nombre_pours,
-        nombre_contres     = EXCLUDED.nombre_contres,
-        nombre_abstentions = EXCLUDED.nombre_abstentions,
-        url_an             = EXCLUDED.url_an,
-        ref_amendement     = EXCLUDED.ref_amendement,
-        objet_libelle      = EXCLUDED.objet_libelle,
-        dossier_ref        = EXCLUDED.dossier_ref,
-        dossier_libelle    = EXCLUDED.dossier_libelle,
-        updated_at         = now()
+        {", ".join(f"{c} = EXCLUDED.{c}" for c in _COLONNES if c != "id")},
+        updated_at = now()
 """
 
+# (député, position, groupe au moment du vote)
+LigneVote = tuple[str, str, Optional[str]]
 
-async def persist_all(
-    scrutins: list[ScrutinNormalise],
-    votes_par_scrutin: dict[str, list[VoteDepute]],
-) -> int:
-    conn_params = _get_conn_params()
 
-    async with await psycopg.AsyncConnection.connect(**conn_params) as conn:
-        # 1. Upsert scrutins
-        for s in scrutins:
-            await conn.execute(
-                _UPSERT_SCRUTIN,
-                {
-                    "id": s.id,
-                    "numero": s.numero,
-                    "titre": s.titre,
-                    "date_seance": s.date_seance,
-                    "type_vote": s.type_vote,
-                    "sort": s.sort,
-                    "nombre_votants": s.nombre_votants,
-                    "nombre_pours": s.nombre_pours,
-                    "nombre_contres": s.nombre_contres,
-                    "nombre_abstentions": s.nombre_abstentions,
-                    "url_an": s.url_an,
-                    "ref_amendement": s.ref_amendement,
-                    "objet_libelle": s.objet_libelle,
-                    "dossier_ref": s.dossier_ref,
-                    "dossier_libelle": s.dossier_libelle,
-                    "legislature": s.legislature,
-                },
-            )
-        await conn.commit()
-        logger.info("%d scrutins upsertés", len(scrutins))
+@dataclass
+class ScrutinAEcrire:
+    scrutin: ScrutinNormalise
+    votes: list[LigneVote]
+    empreinte: str
 
-        # 2. Charger les IDs députés connus pour filtrer (évite les FK errors)
-        cur = await conn.execute("SELECT id FROM deputes")
-        depute_ids = {row[0] for row in await cur.fetchall()}
-        logger.info(
-            "%d députés connus en base pour filtrage des votes", len(depute_ids)
+
+def _preparer(
+    scrutin: ScrutinNormalise,
+    votes: list[VoteDepute],
+    depute_ids: set[str],
+    organe_ids: set[str],
+) -> ScrutinAEcrire:
+    """Filtre les votes et calcule l'empreinte de ce qui serait écrit en base.
+
+    L'empreinte porte sur les votes filtrés : si un député inconnu arrive en base plus
+    tard, elle change, et ses votes sont ajoutés au passage suivant.
+    """
+    # Un seul vote par député, même si l'AN le cite deux fois
+    par_depute = {
+        v.depute_id: (
+            v.depute_id,
+            v.position,
+            v.groupe_id if v.groupe_id in organe_ids else None,
         )
-        cur = await conn.execute("SELECT id FROM organes")
-        organe_ids = {row[0] for row in await cur.fetchall()}
+        for v in votes
+        if v.depute_id in depute_ids
+    }
+    lignes = [par_depute[d] for d in sorted(par_depute)]
+    contenu = json.dumps([astuple(scrutin), lignes], default=str)
+    empreinte = hashlib.sha256(contenu.encode()).hexdigest()[:32]
+    return ScrutinAEcrire(scrutin, lignes, empreinte)
 
-        # 3. Votes : DELETE + COPY (beaucoup plus rapide qu'executemany)
-        all_scrutin_ids = list(votes_par_scrutin.keys())
-        await conn.execute(
-            "DELETE FROM votes_deputes WHERE scrutin_id = ANY(%(ids)s)",
-            {"ids": all_scrutin_ids},
+
+async def _ecrire_lot(conn: psycopg.AsyncConnection, lot: list[ScrutinAEcrire]) -> None:
+    """Écrit des scrutins et remplace leurs votes, dans une seule transaction."""
+    async with conn.transaction(), conn.cursor() as cur:
+        await cur.executemany(
+            _UPSERT_SCRUTIN, [(*astuple(e.scrutin), e.empreinte) for e in lot]
         )
-        # Prépare le buffer COPY en mémoire (1 seul write I/O)
-        lines = []
-        for sid in all_scrutin_ids:
-            for v in votes_par_scrutin[sid]:
-                if v.depute_id in depute_ids:
-                    groupe = v.groupe_id if v.groupe_id in organe_ids else r"\N"
-                    lines.append(
-                        f"{v.scrutin_id}\t{v.depute_id}\t{v.position}\t{groupe}\n"
-                    )
-        total_votes = len(lines)
-        cur = conn.cursor()
+        await cur.execute(
+            "DELETE FROM votes_deputes WHERE scrutin_id = ANY(%s)",
+            ([e.scrutin.id for e in lot],),
+        )
         async with cur.copy(
             "COPY votes_deputes (scrutin_id, depute_id, position, groupe_id) FROM STDIN"
         ) as copy:
-            await copy.write("".join(lines).encode())
-        await conn.commit()
-        logger.info("%d votes nominatifs insérés via COPY", total_votes)
+            for e in lot:
+                for ligne in e.votes:
+                    await copy.write_row((e.scrutin.id, *ligne))
 
-        # 4. Backfill dossier_ref depuis amendements pour les scrutins sans dossier
+
+async def persist(content: bytes) -> dict[str, int]:
+    """Écrit les scrutins nouveaux ou modifiés depuis le dernier passage."""
+    lus = ecrits = votes_ecrits = 0
+
+    async with await psycopg.AsyncConnection.connect(
+        **_get_conn_params(), autocommit=True
+    ) as conn:
+        cur = await conn.execute("SELECT id FROM deputes")
+        depute_ids = {row[0] for row in await cur.fetchall()}
+        cur = await conn.execute("SELECT id FROM organes")
+        organe_ids = {row[0] for row in await cur.fetchall()}
+        cur = await conn.execute("SELECT id, empreinte FROM scrutins")
+        connues = dict(await cur.fetchall())
+
+        lot: list[ScrutinAEcrire] = []
+        for scrutin, votes in _parse_zip(content):
+            lus += 1
+            entree = _preparer(scrutin, votes, depute_ids, organe_ids)
+            if connues.get(scrutin.id) == entree.empreinte:
+                continue
+            connues[scrutin.id] = entree.empreinte
+            ecrits += 1
+            votes_ecrits += len(entree.votes)
+            lot.append(entree)
+            if len(lot) == TAILLE_LOT:
+                await _ecrire_lot(conn, lot)
+                lot = []
+        if lot:
+            await _ecrire_lot(conn, lot)
+
+        # Dossier manquant : repris de l'amendement voté…
         await conn.execute("""
             UPDATE scrutins s
             SET dossier_ref = a.dossier_ref
@@ -428,23 +431,21 @@ async def persist_all(
               AND s.dossier_ref IS NULL
               AND a.dossier_ref IS NOT NULL
             """)
-        # 5. Backfill dossier_libelle depuis les scrutins frères du même dossier
+        # … et son libellé, d'un autre scrutin du même dossier
         await conn.execute("""
             UPDATE scrutins s
-            SET dossier_libelle = (
-                SELECT s2.dossier_libelle
-                FROM scrutins s2
-                WHERE s2.dossier_ref = s.dossier_ref
-                  AND s2.dossier_libelle IS NOT NULL
-                LIMIT 1
-            )
-            WHERE s.dossier_ref IS NOT NULL
+            SET dossier_libelle = d.libelle
+            FROM (
+                SELECT dossier_ref, max(dossier_libelle) AS libelle
+                FROM scrutins
+                WHERE dossier_libelle IS NOT NULL
+                GROUP BY dossier_ref
+            ) d
+            WHERE s.dossier_ref = d.dossier_ref
               AND s.dossier_libelle IS NULL
             """)
-        await conn.commit()
-        logger.info("Backfill dossier_ref/libelle depuis amendements terminé")
 
-    return len(scrutins)
+    return {"lus": lus, "ecrits": ecrits, "votes_ecrits": votes_ecrits}
 
 
 # ---------------------------------------------------------------------------
@@ -455,19 +456,16 @@ async def persist_all(
 async def _main() -> dict:
     logger.info("Démarrage ingestion scrutins — législature %d", LEGISLATURE)
 
-    scrutins, votes = await fetch_all_scrutins()
-
-    votes_par_scrutin: dict[str, list[VoteDepute]] = {}
-    for v in votes:
-        votes_par_scrutin.setdefault(v.scrutin_id, []).append(v)
-
-    count = await persist_all(scrutins, votes_par_scrutin)
-    total_votes = sum(len(v) for v in votes_par_scrutin.values())
+    async with httpx.AsyncClient() as client:
+        content = await _download_zip(client)
+    bilan = await persist(content)
 
     logger.info(
-        "Terminé : %d scrutins, %d votes nominatifs upsertés", count, total_votes
+        "Terminé : %(lus)d scrutins lus, %(ecrits)d nouveaux ou modifiés,"
+        " %(votes_ecrits)d votes écrits",
+        bilan,
     )
-    return {"status": "ok", "scrutins": count, "votes": total_votes}
+    return {"status": "ok", **bilan}
 
 
 def handle(event: dict, context: object) -> dict:

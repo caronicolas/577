@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import zipfile
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Optional
@@ -154,11 +155,14 @@ async def _download_zip(client: httpx.AsyncClient) -> bytes:
     logger.info("Téléchargement ZIP : %s", ZIP_URL)
     r = await client.get(ZIP_URL, timeout=300, follow_redirects=True)
     r.raise_for_status()
+    # En maintenance, l'AN répond 200 avec une page HTML à la place du ZIP
+    if not r.content.startswith(b"PK"):
+        raise ValueError(f"Réponse inattendue (pas un ZIP) pour {ZIP_URL}")
     return r.content
 
 
-def _parse_zip(content: bytes) -> list[AmendementNormalise]:
-    amendements: list[AmendementNormalise] = []
+def _parse_zip(content: bytes) -> Iterator[AmendementNormalise]:
+    """Lit les amendements un par un, pour ne pas tous les garder en mémoire."""
     errors = 0
 
     with zipfile.ZipFile(io.BytesIO(content)) as zf:
@@ -172,29 +176,15 @@ def _parse_zip(content: bytes) -> list[AmendementNormalise]:
                 parts = name.split("/")
                 dossier_ref = parts[1] if len(parts) >= 3 else None
                 a = _normalise_amendement(amend, dossier_ref=dossier_ref)
-                if a:
-                    amendements.append(a)
             except Exception:
                 logger.warning("Fichier ignoré : %s", name, exc_info=True)
                 errors += 1
+                continue
+            if a:
+                yield a
 
     if errors:
         logger.warning("%d fichiers n'ont pas pu être parsés", errors)
-
-    return amendements
-
-
-async def fetch_all_amendements() -> list[AmendementNormalise]:
-    async with httpx.AsyncClient() as client:
-        content = await _download_zip(client)
-
-    amendements = _parse_zip(content)
-    logger.info(
-        "%d amendements récupérés (législature %d)",
-        len(amendements),
-        LEGISLATURE,
-    )
-    return amendements
 
 
 # ---------------------------------------------------------------------------
@@ -242,68 +232,57 @@ def _get_conn_params() -> dict:
 # Upsert PostgreSQL
 # ---------------------------------------------------------------------------
 
-_UPSERT = """
-    INSERT INTO amendements (
-        id, numero, titre, texte_legislature, dossier_ref, date_depot, sort,
-        expose_sommaire, url_an, depute_id, legislature, updated_at
-    ) VALUES (
-        %(id)s, %(numero)s, %(titre)s, %(texte_legislature)s, %(dossier_ref)s,
-        %(date_depot)s, %(sort)s, %(expose_sommaire)s, %(url_an)s,
-        %(depute_id)s, %(legislature)s, now()
-    )
+_MODIFIABLES = (
+    "numero",
+    "titre",
+    "texte_legislature",
+    "dossier_ref",
+    "date_depot",
+    "sort",
+    "expose_sommaire",
+    "url_an",
+    "depute_id",
+)
+
+# Seules les lignes nouvelles ou modifiées sont écrites. Si l'archive contient deux
+# fois le même amendement, la dernière version lue l'emporte.
+_UPSERT = f"""
+    INSERT INTO amendements (id, {", ".join(_MODIFIABLES)}, legislature, updated_at)
+    SELECT DISTINCT ON (t.id)
+        t.id, t.numero, t.titre, t.texte_legislature, t.dossier_ref, t.date_depot,
+        t.sort, t.expose_sommaire, t.url_an, d.id, {LEGISLATURE}, now()
+    FROM tmp_amendements t
+    LEFT JOIN deputes d ON d.id = t.depute_id
+    ORDER BY t.id, t.ordre DESC
     ON CONFLICT (id) DO UPDATE SET
-        numero            = EXCLUDED.numero,
-        titre             = EXCLUDED.titre,
-        texte_legislature = EXCLUDED.texte_legislature,
-        dossier_ref       = EXCLUDED.dossier_ref,
-        date_depot        = EXCLUDED.date_depot,
-        sort              = EXCLUDED.sort,
-        expose_sommaire   = EXCLUDED.expose_sommaire,
-        url_an            = EXCLUDED.url_an,
-        depute_id         = EXCLUDED.depute_id,
-        updated_at        = now()
+        {", ".join(f"{c} = EXCLUDED.{c}" for c in _MODIFIABLES)},
+        updated_at = now()
+    WHERE ({", ".join(f"amendements.{c}" for c in _MODIFIABLES)})
+        IS DISTINCT FROM ({", ".join(f"EXCLUDED.{c}" for c in _MODIFIABLES)})
 """
 
 
-async def persist_all(
-    amendements: list[AmendementNormalise],
-    depute_ids: set[str],
-    batch_size: int = 500,
-) -> int:
-    conn_params = _get_conn_params()
-
-    total = 0
-    async with await psycopg.AsyncConnection.connect(**conn_params) as conn:
-        for i in range(0, len(amendements), batch_size):
-            batch = amendements[i : i + batch_size]
-            rows = []
-            for a in batch:
-                rows.append(
-                    {
-                        "id": a.id,
-                        "numero": a.numero,
-                        "titre": a.titre,
-                        "texte_legislature": a.texte_legislature,
-                        "dossier_ref": a.dossier_ref,
-                        "date_depot": a.date_depot,
-                        "sort": a.sort,
-                        "expose_sommaire": a.expose_sommaire,
-                        "url_an": a.url_an,
-                        "depute_id": a.depute_id if a.depute_id in depute_ids else None,
-                        "legislature": a.legislature,
-                    }
-                )
-            for row in rows:
-                await conn.execute(_UPSERT, row)
-            await conn.commit()
-            total += len(rows)
-            logger.info(
-                "Amendements : %d/%d traités",
-                min(i + batch_size, len(amendements)),
-                len(amendements),
-            )
-
-    return total
+async def persist(content: bytes) -> dict[str, int]:
+    """Écrit en une transaction les amendements nouveaux ou modifiés."""
+    lus = 0
+    async with await psycopg.AsyncConnection.connect(**_get_conn_params()) as conn:
+        await conn.execute("""
+            CREATE TEMP TABLE tmp_amendements (
+                ordre integer, id text, numero text, titre text,
+                texte_legislature text, dossier_ref text, date_depot date, sort text,
+                expose_sommaire text, url_an text, depute_id text
+            ) ON COMMIT DROP
+            """)
+        async with conn.cursor() as cur:
+            async with cur.copy("COPY tmp_amendements FROM STDIN") as copy:
+                for a in _parse_zip(content):
+                    lus += 1
+                    valeurs = [getattr(a, c) for c in _MODIFIABLES]
+                    await copy.write_row((lus, a.id, *valeurs))
+        if not lus:
+            raise ValueError("Aucun amendement exploitable dans l'archive")
+        cur = await conn.execute(_UPSERT)
+        return {"lus": lus, "ecrits": cur.rowcount}
 
 
 # ---------------------------------------------------------------------------
@@ -314,17 +293,14 @@ async def persist_all(
 async def _main() -> dict:
     logger.info("Démarrage ingestion amendements — législature %d", LEGISLATURE)
 
-    amendements = await fetch_all_amendements()
+    async with httpx.AsyncClient() as client:
+        content = await _download_zip(client)
+    bilan = await persist(content)
 
-    conn_params = _get_conn_params()
-    async with await psycopg.AsyncConnection.connect(**conn_params) as conn:
-        cur = await conn.execute("SELECT id FROM deputes")
-        depute_ids = {row[0] for row in await cur.fetchall()}
-    logger.info("%d députés connus en base", len(depute_ids))
-
-    count = await persist_all(amendements, depute_ids)
-    logger.info("Terminé : %d amendements upsertés", count)
-    return {"status": "ok", "upserted": count}
+    logger.info(
+        "Terminé : %(lus)d amendements lus, %(ecrits)d nouveaux ou modifiés", bilan
+    )
+    return {"status": "ok", **bilan}
 
 
 def handle(event: dict, context: object) -> dict:

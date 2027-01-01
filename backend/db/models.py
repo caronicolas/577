@@ -193,6 +193,8 @@ class Scrutin(Base):
     seance_id: Mapped[Optional[str]] = mapped_column(
         ForeignKey("seances.id"), nullable=True, index=True
     )
+    # Hash du scrutin et de ses votes : l'ingestion ne réécrit que ce qui a changé
+    empreinte: Mapped[Optional[str]] = mapped_column(String(32))
     legislature: Mapped[int] = mapped_column(Integer, default=17)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()

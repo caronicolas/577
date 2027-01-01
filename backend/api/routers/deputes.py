@@ -208,7 +208,7 @@ async def list_deputes(
     )
     total = total_result.scalar_one()
 
-    stmt = base.order_by(Depute.nom_de_famille).limit(limit).offset(offset)
+    stmt = base.order_by(Depute.nom_de_famille, Depute.id).limit(limit).offset(offset)
     rows = (await session.execute(stmt)).scalars().all()
 
     items = [
