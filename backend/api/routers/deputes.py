@@ -15,6 +15,7 @@ from db.models import (
     DatanDepute,
     Depute,
     PresenceCommission,
+    PriseDeParole,
     ReunionCommission,
     Scrutin,
     VoteDepute,
@@ -83,6 +84,7 @@ class Activite(BaseModel):
     date: date
     present: bool
     a_vote: bool
+    en_seance: bool  # vote, intervention, interruption ou présidence
     a_pris_parole: bool
     a_depose_amendement: bool
     a_commission: bool
@@ -98,6 +100,7 @@ class JourCalendrier(BaseModel):
     date: date
     present: bool
     a_vote: bool
+    en_seance: bool  # vote, intervention, interruption ou présidence
     a_pris_parole: bool
     a_depose_amendement: bool
     a_commission: bool
@@ -374,6 +377,25 @@ async def get_depute(
     )
 
 
+async def _paroles(
+    session: AsyncSession, depute_id: str, debut: date, fin: date
+) -> dict[date, bool]:
+    """Jours où le député est cité au compte rendu ; vrai s'il a pris la parole.
+
+    Faux s'il a seulement interrompu un orateur ou présidé : il était présent, mais ce
+    n'est pas une prise de parole.
+    """
+    rows = await session.execute(
+        select(PriseDeParole.date, func.sum(PriseDeParole.nb_interventions) > 0)
+        .where(
+            PriseDeParole.depute_id == depute_id,
+            PriseDeParole.date.between(debut, fin),
+        )
+        .group_by(PriseDeParole.date)
+    )
+    return {jour: a_parle for jour, a_parle in rows.all()}
+
+
 async def _scrutins_manques(
     session: AsyncSession, depute: Depute, debut: date, fin: date
 ) -> dict[date, int]:
@@ -469,9 +491,10 @@ async def get_calendrier(
         )
     ).all()
     nb_commissions = Counter(c.date for c in commissions)
+    paroles = await _paroles(session, depute_id, debut, fin)
     manques = await _scrutins_manques(session, depute, debut, fin)
 
-    actifs = set(votes) | set(amendements) | set(nb_commissions)
+    actifs = set(votes) | set(amendements) | set(nb_commissions) | set(paroles)
     jours = []
     for jour in sorted(actifs | set(manques)):
         nb_votes, exprimes = votes.get(jour, (0, 0))
@@ -480,7 +503,8 @@ async def get_calendrier(
                 date=jour,
                 present=jour in actifs,
                 a_vote=exprimes > 0,
-                a_pris_parole=False,  # pas encore en base
+                en_seance=jour in votes or jour in paroles,
+                a_pris_parole=paroles.get(jour, False),
                 a_depose_amendement=jour in amendements,
                 a_commission=jour in nb_commissions,
                 nb_votes=nb_votes,
@@ -611,6 +635,11 @@ async def get_activites(
             )
         )
 
+    # -- Comptes rendus : prises de parole, interruptions, présidence ------------
+    paroles = await _paroles(session, depute_id, leg_debut, today)
+    for d in paroles:
+        data[d]["present"] = True
+
     # -- Jours de séance sans participation (absent) -----------------------------
     manques = await _scrutins_manques(session, depute, leg_debut, today)
     for seance_date, nb_scrutins in manques.items():
@@ -632,7 +661,8 @@ async def get_activites(
             date=d,
             present=v["present"],
             a_vote=v["a_vote"],
-            a_pris_parole=False,  # pas encore en base
+            en_seance=bool(v["votes"]) or d in paroles,
+            a_pris_parole=paroles.get(d, False),
             a_depose_amendement=v["a_depose_amendement"],
             a_commission=v["a_commission"],
             votes=v["votes"],
