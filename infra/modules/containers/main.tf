@@ -33,6 +33,8 @@ resource "scaleway_container" "api" {
   privacy        = "public"
   deploy         = true
 
+  private_network_id = var.private_network_id
+
   environment_variables = {
     API_HOST = "0.0.0.0"
     API_PORT = "8000"

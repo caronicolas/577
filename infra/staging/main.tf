@@ -83,13 +83,22 @@ resource "scaleway_container" "staging" {
   privacy        = "public"
   deploy         = true
 
+  private_network_id = data.scaleway_rdb_instance.prod.private_network[0].pn_id
+
   environment_variables = {
     API_HOST = "0.0.0.0"
     API_PORT = "8000"
   }
 
   secret_environment_variables = {
-    DATABASE_URL = var.database_url_staging
+    DATABASE_URL = format(
+      "postgresql+asyncpg://%s:%s@%s:%s/%s",
+      scaleway_rdb_user.staging.name,
+      replace(replace(replace(var.db_staging_password, "@", "%40"), "#", "%23"), ":", "%3A"),
+      data.scaleway_rdb_instance.prod.private_network[0].ip,
+      data.scaleway_rdb_instance.prod.private_network[0].port,
+      scaleway_rdb_database.staging.name
+    )
   }
 }
 

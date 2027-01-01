@@ -18,12 +18,6 @@ variable "db_staging_password" {
   sensitive   = true
 }
 
-variable "database_url_staging" {
-  description = "URL de connexion PostgreSQL complète pour le container staging"
-  type        = string
-  sensitive   = true
-}
-
 variable "api_image_tag" {
   description = "Tag Docker de l'image API (ex: sha court du commit)"
   type        = string
