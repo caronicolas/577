@@ -134,7 +134,9 @@ async def _create_session(client: httpx.AsyncClient) -> dict:
         },
         timeout=15,
     )
-    r.raise_for_status()
+    if not r.is_success:
+        logger.error("Connexion Bluesky refusée %s : %s", r.status_code, r.text)
+        r.raise_for_status()
     return r.json()
 
 
@@ -196,6 +198,26 @@ async def _create_record(
 
 
 # ---------------------------------------------------------------------------
+# Suivi des publications : relancer la fonction ne publie jamais deux fois
+# ---------------------------------------------------------------------------
+
+
+async def _deja_publies(conn: psycopg.AsyncConnection, fil: str) -> dict[str, dict]:
+    rows = await conn.execute(
+        "SELECT cle, uri, cid FROM posts_bluesky WHERE starts_with(cle, %s)",
+        (f"{fil}:",),
+    )
+    return {cle: {"uri": uri, "cid": cid} for cle, uri, cid in await rows.fetchall()}
+
+
+async def _enregistrer(conn: psycopg.AsyncConnection, cle: str, ref: dict) -> None:
+    await conn.execute(
+        "INSERT INTO posts_bluesky (cle, uri, cid) VALUES (%s, %s, %s)",
+        (cle, ref["uri"], ref["cid"]),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Orchestration
 # ---------------------------------------------------------------------------
 
@@ -211,36 +233,43 @@ async def _main() -> dict:
 
     nb = len(titres)
     logger.info("%d sujet(s) au programme", nb)
+    textes = [_formate_post_principal(today, nb)]
+    textes += [_formate_reply(i, nb, titre) for i, titre in enumerate(titres, 1)]
 
-    try:
+    fil = f"agenda:{today}"
+    async with await psycopg.AsyncConnection.connect(
+        **_get_conn_params(), autocommit=True
+    ) as conn:
+        publies = await _deja_publies(conn, fil)
+        if f"{fil}:fin" in publies:
+            logger.info("Agenda du jour déjà publié.")
+            return {"status": "skipped", "reason": "already_posted"}
+
+        # En cas d'erreur, l'exception remonte pour que Scaleway signale l'échec. Le
+        # passage suivant reprend le fil là où il s'est arrêté.
         async with httpx.AsyncClient() as client:
             session = await _create_session(client)
             logger.info("Session Bluesky créée pour %s", session.get("handle"))
 
-            # Post principal
-            text_principal = _formate_post_principal(today, nb)
-            root = await _create_record(client, session, text_principal)
-            logger.info("Post principal publié : %s", root.get("uri"))
+            for i, texte in enumerate(textes):
+                cle = f"{fil}:{i}"
+                if cle in publies:
+                    continue
+                reply_ref = None
+                if i > 0:
+                    reply_ref = {
+                        "root": publies[f"{fil}:0"],
+                        "parent": publies[f"{fil}:{i - 1}"],
+                    }
+                result = await _create_record(client, session, texte, reply_ref)
+                publies[cle] = {"uri": result["uri"], "cid": result["cid"]}
+                await _enregistrer(conn, cle, publies[cle])
+                logger.info("Post %d/%d publié : %s", i, nb, result["uri"])
 
-            root_ref = {"uri": root["uri"], "cid": root["cid"]}
-            parent_ref = root_ref
+        racine = publies[f"{fil}:0"]
+        await _enregistrer(conn, f"{fil}:fin", racine)
 
-            # Replies — une par sujet
-            for i, titre in enumerate(titres, 1):
-                text_reply = _formate_reply(i, nb, titre)
-                reply_ref = {"root": root_ref, "parent": parent_ref}
-                result = await _create_record(client, session, text_reply, reply_ref)
-                logger.info("Reply %d/%d publiée : %s", i, nb, result.get("uri"))
-                parent_ref = {"uri": result["uri"], "cid": result["cid"]}
-
-    except httpx.HTTPStatusError as e:
-        return {
-            "status": "error",
-            "http_status": e.response.status_code,
-            "bsky_error": e.response.text,
-        }
-
-    return {"status": "ok", "thread_uri": root_ref["uri"], "replies": nb}
+    return {"status": "ok", "thread_uri": racine["uri"], "replies": nb}
 
 
 def handle(event: dict, context: object) -> dict:
