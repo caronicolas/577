@@ -173,7 +173,9 @@ async def _create_session(client: httpx.AsyncClient) -> dict:
         },
         timeout=15,
     )
-    r.raise_for_status()
+    if not r.is_success:
+        logger.error("Connexion Bluesky refusée %s : %s", r.status_code, r.text)
+        r.raise_for_status()
     return r.json()
 
 
@@ -266,43 +268,35 @@ async def _main() -> dict:
     errors = 0
     conn_params = _get_conn_params()
 
-    try:
-        async with httpx.AsyncClient() as client:
-            session = await _create_session(client)
-            logger.info("Session Bluesky créée pour %s", session.get("handle"))
+    async with httpx.AsyncClient() as client:
+        session = await _create_session(client)
+        logger.info("Session Bluesky créée pour %s", session.get("handle"))
 
-            async with await psycopg.AsyncConnection.connect(**conn_params) as conn:
-                for r in reunions:
-                    text = _formate_post_commission(r)
-                    logger.info(
-                        "Post commission %s (%d graphèmes) : %s",
-                        r["id"],
-                        len(text),
-                        text[:60].replace("\n", " "),
-                    )
-                    try:
-                        result = await _create_record(client, session, text)
-                        logger.info("Publié : %s", result.get("uri"))
-                        await _mark_posted(conn, r["id"])
-                        await conn.commit()
-                        posted += 1
-                    except httpx.HTTPStatusError as e:
-                        logger.error(
-                            "Erreur Bluesky pour %s : %s — %s",
-                            r["id"],
-                            e.response.status_code,
-                            e.response.text,
-                        )
-                        errors += 1
+        async with await psycopg.AsyncConnection.connect(**conn_params) as conn:
+            for r in reunions:
+                text = _formate_post_commission(r)
+                logger.info(
+                    "Post commission %s (%d graphèmes) : %s",
+                    r["id"],
+                    len(text),
+                    text[:60].replace("\n", " "),
+                )
+                try:
+                    result = await _create_record(client, session, text)
+                    logger.info("Publié : %s", result.get("uri"))
+                    await _mark_posted(conn, r["id"])
+                    await conn.commit()
+                    posted += 1
+                except httpx.HTTPError as e:
+                    logger.error("Échec de publication pour %s : %r", r["id"], e)
+                    errors += 1
 
-    except httpx.HTTPStatusError as e:
-        return {
-            "status": "error",
-            "http_status": e.response.status_code,
-            "bsky_error": e.response.text,
-        }
+    # Les publications en échec seront retentées au prochain passage. L'exception sert
+    # à ce que Scaleway signale l'échec, au lieu d'une exécution réussie.
+    if errors:
+        raise RuntimeError(f"Bluesky : {errors} échec(s), {posted} publication(s)")
 
-    return {"status": "ok", "posted": posted, "errors": errors}
+    return {"status": "ok", "posted": posted}
 
 
 def handle(event: dict, context: object) -> dict:

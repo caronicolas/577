@@ -1,7 +1,7 @@
 """
 Poste les stats de participation aux votes de la semaine précédente sur Bluesky.
 Handler Scaleway : handle(event, context)
-CRON recommandé : 0 8 * * 1 (lundi 08:00 UTC, après la semaine parlementaire)
+CRON : lundi 08:00 UTC, puis 08:30 pour rattraper un échec
 
 Variables d'environnement requises :
   DATABASE_URL       — URL PostgreSQL (postgresql+asyncpg://...)
@@ -211,7 +211,9 @@ async def _create_session(client: httpx.AsyncClient) -> dict:
         },
         timeout=15,
     )
-    r.raise_for_status()
+    if not r.is_success:
+        logger.error("Connexion Bluesky refusée %s : %s", r.status_code, r.text)
+        r.raise_for_status()
     return r.json()
 
 
@@ -265,6 +267,23 @@ async def _create_record(client: httpx.AsyncClient, session: dict, text: str) ->
 
 
 # ---------------------------------------------------------------------------
+# Suivi des publications : relancer la fonction ne publie jamais deux fois
+# ---------------------------------------------------------------------------
+
+
+async def _deja_publie(conn: psycopg.AsyncConnection, cle: str) -> bool:
+    row = await conn.execute("SELECT 1 FROM posts_bluesky WHERE cle = %s", (cle,))
+    return await row.fetchone() is not None
+
+
+async def _enregistrer(conn: psycopg.AsyncConnection, cle: str, ref: dict) -> None:
+    await conn.execute(
+        "INSERT INTO posts_bluesky (cle, uri, cid) VALUES (%s, %s, %s)",
+        (cle, ref["uri"], ref["cid"]),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Orchestration
 # ---------------------------------------------------------------------------
 
@@ -286,18 +305,21 @@ async def _main() -> dict:
     text = _formate_post(lundi, dimanche, nb_scrutins, groupes)
     logger.info("Post (%d chars) : %s", len(text), text[:80].replace("\n", " "))
 
-    try:
+    cle = f"stats-hebdo:{lundi}"
+    async with await psycopg.AsyncConnection.connect(
+        **_get_conn_params(), autocommit=True
+    ) as conn:
+        if await _deja_publie(conn, cle):
+            logger.info("Stats de la semaine déjà publiées.")
+            return {"status": "skipped", "reason": "already_posted"}
+
+        # En cas d'erreur, l'exception remonte pour que Scaleway signale l'échec
         async with httpx.AsyncClient() as client:
             session = await _create_session(client)
             logger.info("Session Bluesky créée pour %s", session.get("handle"))
             result = await _create_record(client, session, text)
+            await _enregistrer(conn, cle, result)
             logger.info("Publié : %s", result.get("uri"))
-    except httpx.HTTPStatusError as e:
-        return {
-            "status": "error",
-            "http_status": e.response.status_code,
-            "bsky_error": e.response.text,
-        }
 
     return {"status": "ok", "nb_scrutins": nb_scrutins, "nb_groupes": len(groupes)}
 

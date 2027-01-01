@@ -271,6 +271,22 @@ class PriseDeParole(Base):
     a_preside: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
 
 
+class PostBluesky(Base):
+    """Posts de l'agenda et des stats hebdo, pour ne jamais publier deux fois.
+
+    Les scrutins et les commissions sont suivis par leur colonne bluesky_posted_at.
+    """
+
+    __tablename__ = "posts_bluesky"
+
+    cle: Mapped[str] = mapped_column(String(100), primary_key=True)
+    uri: Mapped[str] = mapped_column(Text)
+    cid: Mapped[str] = mapped_column(Text)
+    publie_le: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
 class Amendement(Base):
     """Amendement déposé par un député."""
 

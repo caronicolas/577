@@ -221,7 +221,7 @@ resource "scaleway_function" "post_agenda_bluesky" {
 
 resource "scaleway_function_cron" "post_agenda_bluesky_daily" {
   function_id = scaleway_function.post_agenda_bluesky.id
-  schedule    = "0 8 * * *" # 08:00 UTC (10h Paris) chaque jour
+  schedule    = "0,30 8 * * *" # 08:00 UTC chaque jour, puis 08:30 pour rattraper un échec
   args        = jsonencode({})
 }
 
@@ -342,6 +342,6 @@ resource "scaleway_function" "post_stats_hebdo_bluesky" {
 
 resource "scaleway_function_cron" "post_stats_hebdo_weekly" {
   function_id = scaleway_function.post_stats_hebdo_bluesky.id
-  schedule    = "0 8 * * 1" # Lundi 08:00 UTC — stats de la semaine écoulée
+  schedule    = "0,30 8 * * 1" # Lundi 08:00 UTC, puis 08:30 pour rattraper un échec
   args        = jsonencode({})
 }
