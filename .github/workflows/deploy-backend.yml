@@ -124,6 +124,13 @@ jobs:
       - run: pip install -r requirements.txt
         working-directory: backend
 
+      # L'adresse publique de la base est fermée : on autorise ce runner le temps du job
+      - name: Ouvrir l'accès à la base
+        run: python infra/scripts/acces_base.py ouvrir
+        env:
+          SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
+          DATABASE_URL: ${{ steps.db-url.outputs.db_url }}
+
       - name: alembic upgrade head
         working-directory: backend
         run: |
@@ -138,6 +145,12 @@ jobs:
           EOF
         env:
           DATABASE_URL: ${{ steps.db-url.outputs.db_url }}
+
+      - name: Refermer l'accès à la base
+        if: always()
+        run: python infra/scripts/acces_base.py fermer
+        env:
+          SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
 
   deploy:
     name: Deploy Container Scaleway

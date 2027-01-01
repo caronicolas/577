@@ -286,7 +286,7 @@ SCW_DEFAULT_REGION=fr-par
 ---
 - **Terraform provider Scaleway** : le source est `scaleway/scaleway`, jamais `hashicorp/scaleway`. À déclarer dans chaque module qui utilise le provider.
 - **Terraform variables** : les noms dans terraform.tfvars doivent correspondre exactement (casse incluse) aux déclarations dans variables.tf. Utiliser snake_case minuscules partout.
-- **Réseau privé** : l'API et les fonctions joignent la base par le réseau privé (`private_connection_url`). Toute nouvelle fonction ou tout nouveau container qui lit la base doit avoir `private_network_id`, sinon il ne pourra pas s'y connecter. L'adresse publique (`connection_url`) est réservée à GitHub Actions.
+- **Réseau privé** : l'API et les fonctions joignent la base par le réseau privé (`private_connection_url`). Toute nouvelle fonction ou tout nouveau container qui lit la base doit avoir `private_network_id`, sinon il ne pourra pas s'y connecter. L'adresse publique (`connection_url`) est fermée à tous : un workflow GitHub Actions qui lit la base doit l'ouvrir avec `infra/scripts/acces_base.py ouvrir`, puis la refermer avec `fermer` et `if: always()`.
 - **-backend-config** : uniquement avec `terraform init`, jamais avec `plan` ou `apply`.
 - **Nom de la base de données** : `les577` partout dans .env, docker, et Scaleway Managed PostgreSQL.
 - **API Assemblée Nationale** : pas d'API REST paginée — les données sont des archives ZIP à télécharger et décompresser.

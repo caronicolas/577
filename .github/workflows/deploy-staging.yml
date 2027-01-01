@@ -166,7 +166,6 @@ jobs:
           TF_VAR_scw_secret_key: ${{ secrets.SCW_SECRET_KEY }}
           TF_VAR_scw_project_id: ${{ secrets.SCW_PROJECT_ID }}
           TF_VAR_db_staging_password: ${{ secrets.DB_STAGING_PASSWORD }}
-          TF_VAR_database_url_staging: ${{ secrets.DATABASE_URL_STAGING }}
           TF_VAR_api_image_tag: ${{ needs.build-push.outputs.image_tag }}
         run: terraform apply -auto-approve
 
@@ -198,6 +197,13 @@ jobs:
 
       - run: pip install -r requirements.txt
 
+      # L'adresse publique de la base est fermée : on autorise ce runner le temps du job
+      - name: Ouvrir l'accès à la base
+        run: python ../infra/scripts/acces_base.py ouvrir
+        env:
+          SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL_STAGING }}
+
       # La base de staging est partagée entre les PR : si une autre PR y a appliqué
       # sa migration, on revient au dernier ancêtre connu de cette branche.
       - name: Recaler la révision Alembic si besoin
@@ -209,6 +215,12 @@ jobs:
         run: alembic upgrade head
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL_STAGING }}
+
+      - name: Refermer l'accès à la base
+        if: always()
+        run: python ../infra/scripts/acces_base.py fermer
+        env:
+          SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
 
   deploy-frontend-staging:
     name: Deploy Frontend Staging

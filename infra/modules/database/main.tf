@@ -46,3 +46,20 @@ resource "scaleway_rdb_privilege" "main" {
   database_name = var.db_name
   permission    = "all"
 }
+
+# L'adresse publique n'accepte personne (192.0.2.1 est une adresse de documentation,
+# jamais attribuée). Le réseau privé n'est pas concerné par ces règles.
+# GitHub Actions s'autorise le temps d'un job avec infra/scripts/acces_base.py : il ne
+# faut donc pas que Terraform efface ses règles, d'où ignore_changes.
+resource "scaleway_rdb_acl" "main" {
+  instance_id = scaleway_rdb_instance.main.id
+
+  acl_rules {
+    ip          = "192.0.2.1/32"
+    description = "personne"
+  }
+
+  lifecycle {
+    ignore_changes = [acl_rules]
+  }
+}

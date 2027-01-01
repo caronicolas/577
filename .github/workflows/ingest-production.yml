@@ -45,6 +45,13 @@ jobs:
       - run: pip install -r requirements.txt
         working-directory: backend
 
+      # L'adresse publique de la base est fermée : on autorise ce runner le temps du job
+      - name: Ouvrir l'accès à la base
+        run: python infra/scripts/acces_base.py ouvrir
+        env:
+          SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
+          DATABASE_URL: ${{ env.DATABASE_URL }}
+
       - name: organes.py
         if: contains(format(' {0} ', github.event.inputs.scripts), ' organes ')
         working-directory: backend
@@ -98,3 +105,9 @@ jobs:
           BSKY_IDENTIFIER: ${{ secrets.BSKY_IDENTIFIER }}
           BSKY_APP_PASSWORD: ${{ secrets.BSKY_APP_PASSWORD }}
         run: python -m ingestion.bluesky.post_scrutins
+
+      - name: Refermer l'accès à la base
+        if: always()
+        run: python infra/scripts/acces_base.py fermer
+        env:
+          SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
