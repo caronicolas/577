@@ -1,5 +1,6 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date
+from html import unescape
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -91,6 +92,30 @@ class Activite(BaseModel):
     nb_scrutins_seance: Optional[int] = None  # scrutins ce jour sans participation
 
 
+class JourCalendrier(BaseModel):
+    """Une case du calendrier : des compteurs, sans le détail des votes."""
+
+    date: date
+    present: bool
+    a_vote: bool
+    a_pris_parole: bool
+    a_depose_amendement: bool
+    a_commission: bool
+    nb_votes: int
+    nb_amendements: int
+    nb_commissions: int
+    nb_scrutins_seance: Optional[int] = None  # scrutins ce jour sans participation
+
+
+class CommissionDatee(CommissionJour):
+    date: date
+
+
+class Calendrier(BaseModel):
+    jours: list[JourCalendrier]
+    commissions: list[CommissionDatee]  # de la plus récente à la plus ancienne
+
+
 class ScrutinResume(BaseModel):
     id: str
     numero: int
@@ -108,6 +133,7 @@ class AmendementResume(BaseModel):
     date_depot: Optional[date]
     sort: Optional[str]
     url_an: Optional[str]
+    extrait: Optional[str]  # début de l'exposé sommaire
 
 
 class ScoresDatan(BaseModel):
@@ -235,19 +261,29 @@ async def get_depute(
         select(VoteDepute, Scrutin)
         .join(Scrutin, VoteDepute.scrutin_id == Scrutin.id)
         .where(VoteDepute.depute_id == depute_id)
-        .order_by(Scrutin.date_seance.desc())
+        .order_by(Scrutin.date_seance.desc(), Scrutin.numero.desc())
         .limit(votes_limit)
     )
     votes_rows = (await session.execute(votes_stmt)).all()
 
     # Amendements triés par date de dépôt desc
+    # (sans l'exposé complet, qui peut faire plusieurs pages)
     amendements_stmt = (
-        select(Amendement)
+        select(
+            Amendement.id,
+            Amendement.numero,
+            Amendement.titre,
+            Amendement.texte_legislature,
+            Amendement.date_depot,
+            Amendement.sort,
+            Amendement.url_an,
+            func.left(Amendement.expose_sommaire, 200).label("extrait"),
+        )
         .where(Amendement.depute_id == depute_id)
-        .order_by(Amendement.date_depot.desc())
+        .order_by(Amendement.date_depot.desc().nulls_last(), Amendement.id.desc())
         .limit(amendements_limit)
     )
-    amendements = (await session.execute(amendements_stmt)).scalars().all()
+    amendements = (await session.execute(amendements_stmt)).all()
 
     nb_votes_rows = await session.execute(
         select(VoteDepute.position, func.count())
@@ -329,6 +365,7 @@ async def get_depute(
                 date_depot=a.date_depot,
                 sort=a.sort,
                 url_an=a.url_an,
+                extrait=unescape(a.extrait) if a.extrait else None,
             )
             for a in amendements
         ],
@@ -337,9 +374,132 @@ async def get_depute(
     )
 
 
+async def _scrutins_manques(
+    session: AsyncSession, depute: Depute, debut: date, fin: date
+) -> dict[date, int]:
+    """Nombre de scrutins par jour où le député siégeait, hors motions de censure.
+
+    Personne n'est absent avant son élection, après son départ ou pendant qu'il est au
+    gouvernement.
+    """
+    rows = await session.execute(
+        select(Scrutin.date_seance, func.count(Scrutin.id))
+        .where(
+            Scrutin.date_seance >= debut,
+            Scrutin.date_seance <= fin,
+            func.lower(func.coalesce(Scrutin.type_vote, "")) != MOTION_DE_CENSURE,
+        )
+        .group_by(Scrutin.date_seance)
+    )
+    mandats = await periodes(session, depute)
+    return {
+        jour: nb for jour, nb in rows.all() if any(d <= jour <= f for d, f in mandats)
+    }
+
+
+@router.get("/{depute_id}/calendrier", response_model=Calendrier)
+async def get_calendrier(
+    depute_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> Calendrier:
+    """
+    Activité jour par jour sous forme de compteurs, et liste des commissions.
+    Le détail d'un jour s'obtient avec /activites?jour=AAAA-MM-JJ.
+    """
+    depute = await session.get(Depute, depute_id)
+    if depute is None:
+        raise HTTPException(status_code=404, detail="Député introuvable")
+
+    debut, fin = LEGISLATURE_DEBUT, date.today()
+
+    votes = {
+        jour: (nb, exprimes)
+        for jour, nb, exprimes in (
+            await session.execute(
+                select(
+                    Scrutin.date_seance,
+                    func.count(),
+                    func.count().filter(
+                        VoteDepute.position.in_(("pour", "contre", "abstention"))
+                    ),
+                )
+                .join(VoteDepute, VoteDepute.scrutin_id == Scrutin.id)
+                .where(
+                    VoteDepute.depute_id == depute_id,
+                    Scrutin.date_seance.between(debut, fin),
+                )
+                .group_by(Scrutin.date_seance)
+            )
+        ).all()
+    }
+    amendements = {
+        jour: nb
+        for jour, nb in (
+            await session.execute(
+                select(Amendement.date_depot, func.count())
+                .where(
+                    Amendement.depute_id == depute_id,
+                    Amendement.date_depot.between(debut, fin),
+                )
+                .group_by(Amendement.date_depot)
+            )
+        ).all()
+    }
+    commissions = (
+        await session.execute(
+            select(
+                ReunionCommission.date,
+                ReunionCommission.id.label("reunion_id"),
+                ReunionCommission.titre,
+                ReunionCommission.heure_debut,
+                ReunionCommission.organe_libelle,
+                ReunionCommission.organe_id,
+            )
+            .join(
+                PresenceCommission,
+                PresenceCommission.reunion_id == ReunionCommission.id,
+            )
+            .where(
+                PresenceCommission.depute_id == depute_id,
+                ReunionCommission.date.between(debut, fin),
+            )
+            .order_by(
+                ReunionCommission.date.desc(), ReunionCommission.heure_debut.desc()
+            )
+        )
+    ).all()
+    nb_commissions = Counter(c.date for c in commissions)
+    manques = await _scrutins_manques(session, depute, debut, fin)
+
+    actifs = set(votes) | set(amendements) | set(nb_commissions)
+    jours = []
+    for jour in sorted(actifs | set(manques)):
+        nb_votes, exprimes = votes.get(jour, (0, 0))
+        jours.append(
+            JourCalendrier(
+                date=jour,
+                present=jour in actifs,
+                a_vote=exprimes > 0,
+                a_pris_parole=False,  # pas encore en base
+                a_depose_amendement=jour in amendements,
+                a_commission=jour in nb_commissions,
+                nb_votes=nb_votes,
+                nb_amendements=amendements.get(jour, 0),
+                nb_commissions=nb_commissions[jour],
+                nb_scrutins_seance=None if jour in actifs else manques[jour],
+            )
+        )
+
+    return Calendrier(
+        jours=jours,
+        commissions=[CommissionDatee(**c._mapping) for c in commissions],
+    )
+
+
 @router.get("/{depute_id}/activites", response_model=list[Activite])
 async def get_activites(
     depute_id: str,
+    jour: Optional[date] = Query(None, description="Limiter à un seul jour"),
     session: AsyncSession = Depends(get_session),
 ) -> list[Activite]:
     """
@@ -355,6 +515,8 @@ async def get_activites(
 
     leg_debut = LEGISLATURE_DEBUT
     today = date.today()
+    if jour is not None:
+        leg_debut, today = max(leg_debut, jour), min(today, jour)
 
     # -- Votes : date + position + titre scrutin ---------------------------------
     votes_stmt = (
@@ -450,28 +612,9 @@ async def get_activites(
         )
 
     # -- Jours de séance sans participation (absent) -----------------------------
-    # Compte le nombre de scrutins par date sur la période, hors motions de censure
-    scrutins_par_date_stmt = (
-        select(Scrutin.date_seance, func.count(Scrutin.id).label("nb"))
-        .where(
-            Scrutin.date_seance >= leg_debut,
-            Scrutin.date_seance <= today,
-            func.lower(func.coalesce(Scrutin.type_vote, "")) != MOTION_DE_CENSURE,
-        )
-        .group_by(Scrutin.date_seance)
-    )
-    scrutins_par_date = {
-        row.date_seance: row.nb
-        for row in (await session.execute(scrutins_par_date_stmt)).all()
-    }
-
-    # Personne n'est absent avant son élection, après son départ ou pendant qu'il est
-    # au gouvernement
-    mandats = await periodes(session, depute)
-
-    for seance_date, nb_scrutins in scrutins_par_date.items():
-        en_mandat = any(debut <= seance_date <= fin for debut, fin in mandats)
-        if en_mandat and seance_date not in data:
+    manques = await _scrutins_manques(session, depute, leg_debut, today)
+    for seance_date, nb_scrutins in manques.items():
+        if seance_date not in data:
             # Aucune activité ce jour → absent
             data[seance_date] = {
                 "present": False,

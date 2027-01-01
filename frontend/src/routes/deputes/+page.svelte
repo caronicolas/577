@@ -1,5 +1,6 @@
 <script lang="ts">
   import { apiBase } from '$lib/api';
+  import { photoSecours } from '$lib/photo';
   import seatsData from '$lib/data/hemicycle-seats.json';
 
   interface Groupe {
@@ -181,7 +182,7 @@
       <li>
         <a href="/deputes/{d.id}" class="card">
           {#if d.url_photo}
-            <img src={d.url_photo} alt={d.nom} class="photo" loading="lazy" />
+            <img src={d.url_photo} alt={d.nom} class="photo" loading="lazy" use:photoSecours={{ id: d.id, nom: d.nom }} />
           {:else}
             <div class="photo placeholder"></div>
           {/if}

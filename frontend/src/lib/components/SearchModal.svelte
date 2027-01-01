@@ -1,6 +1,7 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { apiBase } from '$lib/api';
+  import { photoSecours } from '$lib/photo';
 
   interface Props {
     open: boolean;
@@ -126,7 +127,7 @@
                     <button class="result-item" onclick={() => navigate(`/deputes/${d.id}`)}>
                       <span class="avatar">
                         {#if d.url_photo}
-                          <img src={d.url_photo} alt="" />
+                          <img src={d.url_photo} alt="" use:photoSecours={{ id: d.id, nom: d.nom }} />
                         {:else}
                           <span class="avatar-fallback">{d.prenom[0]}{d.nom.split(' ').at(-1)?.[0] ?? ''}</span>
                         {/if}

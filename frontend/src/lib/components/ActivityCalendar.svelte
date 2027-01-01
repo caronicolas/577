@@ -32,13 +32,28 @@
     nb_scrutins_seance: number | null;
   }
 
+  /** Une case du calendrier : des compteurs, le détail est chargé au survol. */
+  interface Jour {
+    date: string; // YYYY-MM-DD
+    present: boolean;
+    a_vote: boolean;
+    a_pris_parole: boolean;
+    a_depose_amendement: boolean;
+    a_commission: boolean;
+    nb_votes: number;
+    nb_amendements: number;
+    nb_commissions: number;
+    nb_scrutins_seance: number | null;
+  }
+
   interface Props {
-    activites: Activite[];
+    jours: Jour[];
+    chargerJour: (date: string) => Promise<Activite | null>;
     dateDebut: string;
     dateFin: string;
   }
 
-  const { activites, dateDebut, dateFin }: Props = $props();
+  const { jours, chargerJour, dateDebut, dateFin }: Props = $props();
 
   const CELL = 12;
   const GAP = 2;
@@ -46,10 +61,29 @@
   const WEEKS_LABEL_W = 24;
   const MONTH_LABEL_H = 14;
 
-  /** Construit un map date ISO → activité */
-  const activiteByDate = $derived(
-    new Map(activites.map((a) => [a.date, a]))
-  );
+  /** Construit un map date ISO → compteurs du jour */
+  const jourByDate = $derived(new Map(jours.map((j) => [j.date, j])));
+
+  // Détails déjà chargés, vidés quand on change de député
+  let details = $state(new Map<string, Activite>());
+  let detailEnErreur = $state<string | null>(null);
+  $effect(() => {
+    jours;
+    details = new Map();
+  });
+
+  async function chargerDetail(date: string) {
+    if (details.has(date)) return;
+    const source = jours;
+    detailEnErreur = null;
+    try {
+      const a = await chargerJour(date);
+      // Ignorer une réponse arrivée après un changement de député
+      if (a && source === jours) details = new Map(details).set(date, a);
+    } catch {
+      detailEnErreur = date;
+    }
+  }
 
   /** Génère toutes les dates entre dateDebut et dateFin, alignées sur semaine ISO (lundi) */
   const weeks = $derived.by(() => {
@@ -75,7 +109,7 @@
   });
 
   function cellColor(date: string): string {
-    const a = activiteByDate.get(date);
+    const a = jourByDate.get(date);
     if (!a) return '#edf2f7'; // hors période ou pas de données
     if (!a.present) return 'var(--color-absent)';
     if (a.a_vote && (a.a_pris_parole || a.a_depose_amendement)) return 'var(--color-vote-actif)';
@@ -85,7 +119,7 @@
   }
 
   function cellLabel(date: string): string {
-    const a = activiteByDate.get(date);
+    const a = jourByDate.get(date);
     if (!a) return date;
     const parts: string[] = [date];
     if (!a.present) parts.push('Absent');
@@ -99,11 +133,21 @@
 
   /** Ce qui est réellement constaté ce jour-là : déposer un amendement ou siéger en
    *  commission ne prouve pas une présence en séance. */
-  function activiteLabel(a: Activite): string {
+  function activiteLabel(a: Jour): string {
     if (a.a_vote) return 'A voté en séance';
-    if (a.votes.length > 0) return 'Présent en séance, non-votant';
+    if (a.nb_votes > 0) return 'Présent en séance, non-votant';
     if (a.a_commission) return 'Présent en commission';
     return 'Amendement déposé';
+  }
+
+  /** « 12 votes · 1 amendement » */
+  function resume(a: Jour): string {
+    const compte = (n: number, mot: string) => (n > 0 ? [`${n} ${mot}${n > 1 ? 's' : ''}`] : []);
+    return [
+      ...compte(a.nb_votes, 'vote'),
+      ...compte(a.nb_amendements, 'amendement'),
+      ...compte(a.nb_commissions, 'commission'),
+    ].join(' · ');
   }
 
   const monthLabels = $derived.by(() => {
@@ -134,7 +178,7 @@
 
   interface TooltipState {
     date: string;
-    activite: Activite | null;
+    jour: Jour | null;
     x: number;
     y: number;
     anchorY: number; // centre vertical de la cellule survolée
@@ -144,6 +188,7 @@
   let tooltipEl = $state<HTMLElement | null>(null);
   let calendarEl = $state<HTMLElement | null>(null);
   let hideTimer: ReturnType<typeof setTimeout> | null = null;
+  let detailTimer: ReturnType<typeof setTimeout> | null = null;
 
   $effect(() => {
     if (calendarEl && weeks.length > 0) {
@@ -154,6 +199,7 @@
   // Après chaque rendu du tooltip, on ajuste y en fonction de la vraie hauteur
   $effect(() => {
     if (!tooltipEl || !tooltip) return;
+    details; // la hauteur change quand le détail arrive
     const h = tooltipEl.offsetHeight;
     const MARGIN = 8;
     const ideal = tooltip.anchorY - h / 2;
@@ -173,17 +219,22 @@
   function handleMouseEnter(e: MouseEvent, date: string) {
     if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
     const cell = (e.currentTarget as SVGRectElement).getBoundingClientRect();
+    const jour = jourByDate.get(date) ?? null;
     const anchorY = cell.top + cell.height / 2;
     tooltip = {
       date,
-      activite: activiteByDate.get(date) ?? null,
+      jour,
       x: tooltipX(cell),
       y: anchorY, // position initiale — sera corrigée par $effect
       anchorY,
     };
+    // Petit délai : ne rien charger quand la souris ne fait que traverser le calendrier
+    if (detailTimer) clearTimeout(detailTimer);
+    if (jour?.present) detailTimer = setTimeout(() => chargerDetail(date), 150);
   }
 
   function handleCellLeave() {
+    if (detailTimer) { clearTimeout(detailTimer); detailTimer = null; }
     hideTimer = setTimeout(() => { tooltip = null; hideTimer = null; }, 120);
   }
 
@@ -261,7 +312,8 @@
 </div>
 
 {#if tooltip}
-  {@const a = tooltip.activite}
+  {@const a = tooltip.jour}
+  {@const detail = details.get(tooltip.date)}
   <div
     class="tooltip"
     style="left: {tooltip.x}px; top: {tooltip.y}px"
@@ -283,35 +335,42 @@
       {/if}
     {:else}
       <div class="tooltip-line">{activiteLabel(a)}</div>
-      {#if a.votes.length > 0}
-        <div class="tooltip-section">Votes</div>
-        {#each a.votes as v}
-          <a class="tooltip-line tooltip-link" href="/votes/{v.scrutin_id}">
-            <span class="position position--{v.position.toLowerCase()}">{POSITION_LABEL[v.position] ?? v.position}</span>
-            <span>{v.titre}</span>
-          </a>
-        {/each}
-      {/if}
-      {#if a.amendements.length > 0}
-        <div class="tooltip-section">Amendements déposés</div>
-        {#each a.amendements as am}
-          {#if am.url_an}
-            <a class="tooltip-line tooltip-link" href={am.url_an} target="_blank" rel="noopener noreferrer">
-              {am.numero ? `${am.numero} — ` : ''}{am.titre ?? 'Sans titre'}
+      <div class="tooltip-note">{resume(a)}</div>
+      {#if detail}
+        {#if detail.votes.length > 0}
+          <div class="tooltip-section">Votes</div>
+          {#each detail.votes as v}
+            <a class="tooltip-line tooltip-link" href="/votes/{v.scrutin_id}">
+              <span class="position position--{v.position.toLowerCase()}">{POSITION_LABEL[v.position] ?? v.position}</span>
+              <span>{v.titre}</span>
             </a>
-          {:else}
-            <div class="tooltip-line">{am.numero ? `${am.numero} — ` : ''}{am.titre ?? 'Sans titre'}</div>
-          {/if}
-        {/each}
-      {/if}
-      {#if a.commissions.length > 0}
-        <div class="tooltip-section">Commissions</div>
-        {#each a.commissions as c}
-          <div class="tooltip-line">
-            {#if c.heure_debut}<span class="commission-heure">{c.heure_debut}</span>{/if}
-            {c.organe_libelle ?? c.titre ?? 'Commission'}
-          </div>
-        {/each}
+          {/each}
+        {/if}
+        {#if detail.amendements.length > 0}
+          <div class="tooltip-section">Amendements déposés</div>
+          {#each detail.amendements as am}
+            {#if am.url_an}
+              <a class="tooltip-line tooltip-link" href={am.url_an} target="_blank" rel="noopener noreferrer">
+                {am.numero ? `${am.numero} — ` : ''}{am.titre ?? 'Sans titre'}
+              </a>
+            {:else}
+              <div class="tooltip-line">{am.numero ? `${am.numero} — ` : ''}{am.titre ?? 'Sans titre'}</div>
+            {/if}
+          {/each}
+        {/if}
+        {#if detail.commissions.length > 0}
+          <div class="tooltip-section">Commissions</div>
+          {#each detail.commissions as c}
+            <div class="tooltip-line">
+              {#if c.heure_debut}<span class="commission-heure">{c.heure_debut}</span>{/if}
+              {c.organe_libelle ?? c.titre ?? 'Commission'}
+            </div>
+          {/each}
+        {/if}
+      {:else if detailEnErreur === tooltip.date}
+        <div class="tooltip-note">Détail indisponible pour le moment.</div>
+      {:else}
+        <div class="tooltip-note">Chargement du détail…</div>
       {/if}
     {/if}
   </div>

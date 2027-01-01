@@ -1,6 +1,7 @@
 <script lang="ts">
   import { page } from '$app/stores';
   import { apiBase } from '$lib/api';
+  import { photoSecours } from '$lib/photo';
 
   const id = $derived($page.params.id);
 
@@ -202,11 +203,7 @@
               alt="{d.prenom} {d.nom_de_famille}"
               class="photo"
               loading="lazy"
-              onerror={(e) => {
-                const img = e.currentTarget as HTMLImageElement;
-                img.onerror = null;
-                img.src = `https://datan.fr/assets/imgs/deputes_original/depute_${d.id.replace('PA', '')}.png`;
-              }}
+              use:photoSecours={{ id: d.id, nom: `${d.prenom} ${d.nom_de_famille}` }}
             />
           {:else}
             <div class="photo-placeholder"></div>
