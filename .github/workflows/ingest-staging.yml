@@ -27,6 +27,13 @@ jobs:
 
       - run: pip install -r requirements.txt
 
+      # L'adresse publique de la base est fermée : on autorise ce runner le temps du job
+      - name: Ouvrir l'accès à la base
+        run: python ../infra/scripts/acces_base.py ouvrir
+        env:
+          SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL_STAGING }}
+
       - name: organes.py
         if: contains(github.event.inputs.scripts, 'organes')
         run: python -m ingestion.assemblee.organes
@@ -38,3 +45,9 @@ jobs:
         run: python -m ingestion.assemblee.agenda
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL_STAGING }}
+
+      - name: Refermer l'accès à la base
+        if: always()
+        run: python ../infra/scripts/acces_base.py fermer
+        env:
+          SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
