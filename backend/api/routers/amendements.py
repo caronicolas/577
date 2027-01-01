@@ -85,7 +85,12 @@ async def list_amendements(
         await session.execute(select(func.count()).select_from(base.subquery()))
     ).scalar_one()
 
-    stmt = base.order_by(Amendement.date_depot.desc()).limit(limit).offset(offset)
+    # L'identifiant départage les amendements d'un même jour (pagination stable)
+    stmt = (
+        base.order_by(Amendement.date_depot.desc().nulls_last(), Amendement.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
     amendements = (await session.execute(stmt)).scalars().all()
 
     return AmendementListResponse(

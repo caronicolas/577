@@ -12,6 +12,10 @@ from db.session import get_session
 
 router = APIRouter()
 
+# Le numéro départage les scrutins d'un même jour : sans lui, leur ordre change d'une
+# page à l'autre, et un scrutin peut apparaître deux fois ou jamais
+PLUS_RECENTS = (Scrutin.date_seance.desc(), Scrutin.numero.desc())
+
 
 # ---------------------------------------------------------------------------
 # Schémas
@@ -136,7 +140,7 @@ async def list_scrutins(
 
         rows = (
             await session.execute(
-                base.order_by(Scrutin.date_seance.desc()).limit(limit).offset(offset)
+                base.order_by(*PLUS_RECENTS).limit(limit).offset(offset)
             )
         ).all()
 
@@ -175,7 +179,7 @@ async def list_scrutins(
     scrutins = (
         (
             await session.execute(
-                base_q.order_by(Scrutin.date_seance.desc()).limit(limit).offset(offset)
+                base_q.order_by(*PLUS_RECENTS).limit(limit).offset(offset)
             )
         )
         .scalars()

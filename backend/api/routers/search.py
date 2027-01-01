@@ -65,7 +65,7 @@ async def search(
                 Scrutin.dossier_libelle.ilike(pattern),
             )
         )
-        .order_by(Scrutin.date_seance.desc())
+        .order_by(Scrutin.date_seance.desc(), Scrutin.numero.desc())
         .limit(5)
     )
 
