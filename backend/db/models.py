@@ -11,6 +11,7 @@ from sqlalchemy import (
     String,
     Text,
     func,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -248,6 +249,24 @@ class DatanGroupe(Base):
     score_rose: Mapped[Optional[float]] = mapped_column(Float)
     position_politique: Mapped[Optional[str]] = mapped_column(Text)
     date_maj: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class PriseDeParole(Base):
+    """Interventions d'un député pendant une séance (source : comptes rendus AN).
+
+    Une ligne prouve sa présence en séance. Seul nb_interventions compte comme une
+    prise de parole : interrompre un orateur ou présider la séance n'en est pas une.
+    """
+
+    __tablename__ = "prises_de_parole"
+
+    depute_id: Mapped[str] = mapped_column(ForeignKey("deputes.id"), primary_key=True)
+    seance_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    date: Mapped[date] = mapped_column(Date)
+    legislature: Mapped[int] = mapped_column(Integer, server_default="17")
+    nb_interventions: Mapped[int] = mapped_column(Integer, server_default="0")
+    nb_interruptions: Mapped[int] = mapped_column(Integer, server_default="0")
+    a_preside: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
 
 
 class Amendement(Base):

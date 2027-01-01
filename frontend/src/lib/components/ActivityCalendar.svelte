@@ -37,6 +37,7 @@
     date: string; // YYYY-MM-DD
     present: boolean;
     a_vote: boolean;
+    en_seance: boolean; // vote, intervention, interruption ou présidence
     a_pris_parole: boolean;
     a_depose_amendement: boolean;
     a_commission: boolean;
@@ -125,7 +126,6 @@
     if (!a.present) parts.push('Absent');
     else {
       parts.push(activiteLabel(a));
-      if (a.a_pris_parole) parts.push('· prise de parole');
       if (a.a_depose_amendement) parts.push('· amendement');
     }
     return parts.join(' ');
@@ -134,8 +134,11 @@
   /** Ce qui est réellement constaté ce jour-là : déposer un amendement ou siéger en
    *  commission ne prouve pas une présence en séance. */
   function activiteLabel(a: Jour): string {
+    if (a.a_vote && a.a_pris_parole) return 'A voté et pris la parole en séance';
     if (a.a_vote) return 'A voté en séance';
+    if (a.a_pris_parole) return 'A pris la parole en séance';
     if (a.nb_votes > 0) return 'Présent en séance, non-votant';
+    if (a.en_seance) return 'Présent en séance';
     if (a.a_commission) return 'Présent en commission';
     return 'Amendement déposé';
   }
@@ -230,7 +233,9 @@
     };
     // Petit délai : ne rien charger quand la souris ne fait que traverser le calendrier
     if (detailTimer) clearTimeout(detailTimer);
-    if (jour?.present) detailTimer = setTimeout(() => chargerDetail(date), 150);
+    // Rien à détailler pour une simple prise de parole
+    const aDuDetail = jour && jour.nb_votes + jour.nb_amendements + jour.nb_commissions > 0;
+    if (aDuDetail) detailTimer = setTimeout(() => chargerDetail(date), 150);
   }
 
   function handleCellLeave() {
@@ -335,7 +340,9 @@
       {/if}
     {:else}
       <div class="tooltip-line">{activiteLabel(a)}</div>
-      <div class="tooltip-note">{resume(a)}</div>
+      {#if resume(a)}
+        <div class="tooltip-note">{resume(a)}</div>
+      {/if}
       {#if detail}
         {#if detail.votes.length > 0}
           <div class="tooltip-section">Votes</div>
@@ -369,7 +376,7 @@
         {/if}
       {:else if detailEnErreur === tooltip.date}
         <div class="tooltip-note">Détail indisponible pour le moment.</div>
-      {:else}
+      {:else if resume(a)}
         <div class="tooltip-note">Chargement du détail…</div>
       {/if}
     {/if}
